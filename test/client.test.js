@@ -76,10 +76,17 @@ const POSITION_COUNT = 5
 test('根目录Git不可用仍显示简洁错误而不是空隐藏', () => {
   const f = harness({ result: { value: { repositories: [], truncated: false, unavailable: true } } })
   const row = f.render(state)
-  assert.equal(row.props.children[0].props.children[0], 'unavailable')
+  assert.equal(textOf(row.props.children[0]), 'unavailable')
   f.dispose()
 })
 const flush = () => new Promise(resolve => setImmediate(resolve))
+// 把 React 节点树展平成纯文本，用于断言可见文案（分段着色后不再是一个字符串）。
+function textOf(tree) {
+  if (tree === null || tree === undefined || tree === false) return ''
+  if (typeof tree === 'string' || typeof tree === 'number') return String(tree)
+  if (Array.isArray(tree)) return tree.map(textOf).join('')
+  return textOf(tree.props?.children)
+}
 function elements(tree) {
   if (!tree || typeof tree !== 'object') return []
   if (Array.isArray(tree)) return tree.flatMap(elements)
@@ -111,8 +118,8 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
   const row = f.render(state)
   // 底栏直接显示第一个仓库，不显示"N个仓库"摘要、不横排全部。
   const trigger = row.props.children[0]
-  assert.equal(trigger.props.children[0], 'frontend: main ↑2')
-  assert.equal(trigger.props.children[1], ' +1')
+  assert.equal(textOf(trigger.props.children[0]), 'frontend: main ↑2')
+  assert.equal(textOf(trigger.props.children[1]), ' +1')
   assert.ok(trigger.props.title.includes('backend: develop'))
   assert.ok(trigger.props.title.includes('noUpstream'))
   assert.equal(trigger.props.title.includes('✓'), false)
@@ -126,7 +133,7 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
   assert.ok(menu)
   assert.equal(menu.props.style.bottom, 'calc(100% + 6px)')
   const items = elements(menu).filter(node => node.props?.role === 'menuitem')
-  assert.deepEqual(items.map(item => item.props.children[0]), ['frontend: main ↑2', 'backend: develop'])
+  assert.deepEqual(items.map(item => textOf(item)), ['frontend: main ↑2', 'backend: develop'])
   // apply 层注册的 document 监听：点击锚点内不关闭，点击外部关闭，Escape 关闭。
   const onPointer = [...f.win.document.__listeners('pointerdown')].at(-1)
   const onKey = [...f.win.document.__listeners('keydown')].at(-1)
@@ -150,11 +157,41 @@ test('单个仓库直接显示该仓库，不显示数量摘要且无下拉', ()
   ], truncated: false } } })
   const row = f.render(state)
   const trigger = row.props.children[0]
-  assert.equal(trigger.props.children[0], 'backend: develop ↑1')
+  assert.equal(textOf(trigger.props.children[0]), 'backend: develop ↑1')
   assert.equal(trigger.props.children[1], null)
   trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
   const afterClick = f.render(state)
   assert.equal(afterClick.props.children[1], null)
+  f.dispose()
+})
+
+test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不写死颜色', () => {
+  const f = harness({ result: { value: { repositories: [
+    { name: 'frontend', path: '/frontend', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 3 },
+    { name: 'backend', path: '/backend', branch: 'dev', upstream: null, ahead: null, behind: null,
+      refresh: { state: 'error', protocol: 'ssh', credentialMode: 'system' } },
+    { name: 'tools', path: '/tools', branch: 'next', upstream: 'origin/next', ahead: null, behind: null },
+  ], truncated: false } } })
+  const row = f.render(state)
+  const trigger = row.props.children[0]
+  const spans = elements(trigger).filter(node => node.type === 'span')
+  const byKey = Object.fromEntries(spans.map(span => [span.props.key, span.props.style?.color]))
+  // 四类状态色互不相同，且都来自宿主语义令牌。
+  assert.equal(byKey.branch, 'var(--dsw-alias-label-primary)')
+  assert.equal(byKey.ahead, 'var(--dsw-alias-state-success-primary)')
+  assert.equal(byKey.behind, 'var(--dsw-alias-state-warn-primary)')
+  assert.equal(byKey.extra, 'var(--dsw-alias-brand-primary)')
+  assert.equal(new Set([byKey.branch, byKey.ahead, byKey.behind, byKey.extra]).size, 4)
+  for (const color of Object.values(byKey)) {
+    assert.match(color, /^var\(--dsw-alias-[a-z0-9-]+\)$/, `必须使用宿主令牌而非写死颜色：${color}`)
+  }
+  // 展开后错误仓库用错误色，未知上游用警告色。
+  trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
+  const menu = f.render(state).props.children[1]
+  const menuSpans = elements(menu).filter(node => node.type === 'span')
+  const menuKeys = Object.fromEntries(menuSpans.map(span => [`${span.props.key}`, span.props.style?.color]))
+  assert.equal(menuKeys.unknown, 'var(--dsw-alias-state-warn-primary)')
+  assert.equal(menuKeys.error, 'var(--dsw-alias-state-error-primary)')
   f.dispose()
 })
 
