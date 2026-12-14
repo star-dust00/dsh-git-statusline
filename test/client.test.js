@@ -69,7 +69,7 @@ const POSITION_COUNT = 5
 test('根目录Git不可用仍显示简洁错误而不是空隐藏', () => {
   const f = harness({ result: { value: { repositories: [], truncated: false, unavailable: true } } })
   const row = f.render(state)
-  assert.equal(row.props.children[0].props.children[0], 'unavailable')
+  assert.equal(row.props.children[1].props.children[0], 'unavailable')
   f.dispose()
 })
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -102,21 +102,42 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
     { name: 'backend', path: '/backend', branch: 'develop', upstream: null, ahead: null, behind: null },
   ], truncated: false } } })
   const row = f.render(state)
-  // 底栏只显示简短摘要，不横排所有仓库。
-  assert.equal(row.props.children[0].props.children[0], '2 reposUnit')
-  assert.ok(row.props.children[0].props.title.includes('frontend: main ↑2'))
-  assert.ok(row.props.children[0].props.title.includes('backend: develop'))
-  assert.ok(row.props.children[0].props.title.includes('noUpstream'))
-  assert.equal(row.props.children[0].props.title.includes('✓'), false)
-  // 点击向上展开逐项显示。
-  const trigger = row.props.children[0]
+  // 底栏直接显示第一个仓库，不显示"N个仓库"摘要、不横排全部。
+  const trigger = row.props.children[1]
+  assert.equal(trigger.props.children[0], 'frontend: main ↑2')
+  assert.equal(trigger.props.children[1], ' +1')
+  assert.ok(trigger.props.title.includes('backend: develop'))
+  assert.ok(trigger.props.title.includes('noUpstream'))
+  assert.equal(trigger.props.title.includes('✓'), false)
+  // 点击向上展开逐项显示，含全屏遮罩。
   trigger.props.onClick()
   const expanded = f.render(state)
-  const menu = expanded.props.children[1]
+  const backdrop = expanded.props.children[0]
+  const menu = expanded.props.children[2]
+  assert.ok(backdrop)
   assert.ok(menu)
   assert.equal(menu.props.style.bottom, 'calc(100% + 6px)')
   const items = elements(menu).filter(node => node.props?.role === 'menuitem')
   assert.deepEqual(items.map(item => item.props.children[0]), ['frontend: main ↑2', 'backend: develop'])
+  // 点击遮罩关闭。
+  backdrop.props.onClick()
+  const closed = f.render(state)
+  assert.equal(closed.props.children[0], null)
+  assert.equal(closed.props.children[2], null)
+  f.dispose()
+})
+
+test('单个仓库直接显示该仓库，不显示数量摘要且无下拉', () => {
+  const f = harness({ result: { value: { repositories: [
+    { name: 'backend', path: '/backend', branch: 'develop', upstream: 'origin/develop', ahead: 1, behind: 0 },
+  ], truncated: false } } })
+  const row = f.render(state)
+  const trigger = row.props.children[1]
+  assert.equal(trigger.props.children[0], 'backend: develop ↑1')
+  assert.equal(trigger.props.children[1], null)
+  trigger.props.onClick()
+  const afterClick = f.render(state)
+  assert.equal(afterClick.props.children[2], null)
   f.dispose()
 })
 
@@ -218,7 +239,7 @@ test('会话切换立即使用新 sessionId，旧请求被中止', () => {
 test('状态栏标识未知上游与刷新失败，悬停注明旧计数及重试时间', () => {
   const f = harness({ result: { value: { repositories: [{ ...httpRepo, ahead: null, behind: null }] } } })
   const row = f.render(state)
-  const trigger = row.props.children[0]
+  const trigger = row.props.children[1]
   assert.ok(trigger.props.title.includes('project: main ↕? !'))
   for (const label of ['localCounts', 'lastSuccess', 'nextAttempt', 'protocol: http', 'credentials: system']) {
     assert.ok(trigger.props.title.includes(label), label)
