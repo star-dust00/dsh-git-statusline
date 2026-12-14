@@ -4,20 +4,23 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-function harness({ config = null, result = null, fetchImpl = async () => ({ ok: true, json: async () => ({ ok: true, value: { repositories: [], truncated: false } }) }) } = {}) {
+function harness({ config = null, result = null, confirmImpl = () => false, fetchImpl = async () => ({ ok: true, json: async () => ({ ok: true, value: { repositories: [], truncated: false } }) }) } = {}) {
   const registrations = new Map(), disposers = [], effects = [], changes = []
   const windowListeners = new Map(), documentListeners = new Map(), timers = new Map()
   let module, serial = 0, fetchCalls = 0, stored = config
+  const runtime = { current: null }
   const React = {
     createElement(type, props, ...children) { return { type, props: { ...props, children } } },
     useCallback: fn => fn,
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     useState: () => [result, value => changes.push(value)],
+    useRef: () => runtime,
     useEffect(fn, deps) { fn.deps = deps; effects.push(fn) },
   }
   const win = {
     __ModuleLoader__: { load: value => { module = value.factory(id => { assert.equal(id, 'react'); return React }) } },
     localStorage: { getItem: () => stored, setItem: (_key, value) => { stored = value } },
+    confirm: confirmImpl,
     setInterval(fn) { const id = ++serial; timers.set(id, fn); return id },
     clearInterval: id => timers.delete(id),
     addEventListener: (key, fn) => windowListeners.set(key, fn),
@@ -48,12 +51,33 @@ function harness({ config = null, result = null, fetchImpl = async () => ({ ok: 
     const entry = registrations.get(position)
     assert.ok(entry)
     const element = entry({ useSessions: selector => selector(state), wide: true, ...props })
-    return typeof element.type === 'function' ? element.type(element.props) : element
+    return element && typeof element.type === 'function' ? element.type(element.props) : element
   }
   return { module, registrations, effects, changes, timers, win, render, stored: () => stored, fetchCalls: () => fetchCalls,
     dispose() { for (const fn of disposers) fn?.() } }
 }
 const state = { byId: { current: { id: 'current', cwd: '/project', retainedBy: { mainView: 1 } } } }
+
+test('根目录Git不可用仍显示简洁错误而不是空隐藏', () => {
+  const f = harness({ result: { value: { repositories: [], truncated: false, unavailable: true } } })
+  const row = f.render(state)
+  assert.equal(row.props.children[0].props.children[0], 'unavailable')
+  f.dispose()
+})
+const flush = () => new Promise(resolve => setImmediate(resolve))
+function elements(tree) {
+  if (!tree || typeof tree !== 'object') return []
+  if (Array.isArray(tree)) return tree.flatMap(elements)
+  return [tree, ...elements(tree.props?.children)]
+}
+const button = (tree, label) => elements(tree).find(node => node.type === 'button' && node.props.children[0] === label)
+const response = value => ({ ok: true, json: async () => ({ ok: true, value }) })
+const httpRepo = {
+  name: 'project', path: '/project', branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0,
+  countsSource: 'local', refresh: { state: 'error', protocol: 'http', credentialMode: 'system',
+    lastSuccess: 1700000000000, nextAttempt: 1700000300000, targetId: 'exact-target',
+    remoteLabel: 'http://git.example:8080/team/project.git', httpAllowed: false },
+}
 
 test('非法位置回退，关闭位置不注册状态也不请求', () => {
   const f = harness({ config: '{"position":"unknown"}' })
@@ -154,4 +178,145 @@ test('会话切换立即使用新 sessionId，旧请求被中止', () => {
   assert.equal(requests[0].signal.aborted, true)
   assert.equal(requests[1].body, '{"sessionId":"next"}')
   stopNext(); f.dispose()
+})
+
+test('状态栏标识未知上游与刷新失败，悬停注明旧计数及重试时间', () => {
+  const f = harness({ result: { value: { repositories: [{ ...httpRepo, ahead: null, behind: null }] } } })
+  const row = f.render(state)
+  assert.equal(row.props.children[0].props.children[0], 'project: main ↕? !')
+  for (const label of ['localCounts', 'lastSuccess', 'nextAttempt', 'protocol: http', 'credentials: system']) {
+    assert.ok(row.props.title.includes(label), label)
+  }
+  f.dispose()
+})
+
+test('Settings 无唯一当前会话显示说明且不请求', () => {
+  const f = harness()
+  const tree = f.render({ byId: {} }, 'settings.section')
+  assert.ok(elements(tree).some(node => node.props?.children?.includes('noSession')))
+  const stop = f.effects[0]()
+  assert.equal(f.fetchCalls(), 0)
+  assert.equal(f.timers.size, 0)
+  stop(); f.dispose()
+})
+
+test('HTTP 精确目标授权需显式确认，取消不得发送，确认文案包含目标与风险', async () => {
+  const requests = [], confirmations = []
+  let allowed = false
+  const f = harness({ result: { value: { repositories: [httpRepo] } },
+    confirmImpl: text => { confirmations.push(text); return allowed },
+    fetchImpl: (url, options) => { requests.push({ url, options }); return Promise.resolve(response({ repositories: [httpRepo] })) },
+  })
+  const tree = f.render(state, 'settings.section')
+  const stop = f.effects[0]()
+  await flush()
+  const grant = button(tree, 'allowHttp')
+  assert.ok(grant)
+  grant.props.onClick()
+  assert.equal(requests.length, 1)
+  assert.ok(confirmations[0].includes(httpRepo.refresh.remoteLabel))
+  assert.ok(confirmations[0].includes('httpRisk'))
+  assert.ok(confirmations[0].includes('httpConfirm'))
+  allowed = true
+  grant.props.onClick()
+  await flush()
+  assert.deepEqual(requests.map(request => request.url), ['/git-statusline/diagnostics', '/git-statusline/http-permission', '/git-statusline/diagnostics'])
+  assert.deepEqual(JSON.parse(requests[1].options.body), { sessionId: 'current', targetId: 'exact-target', allowed: true })
+  assert.equal(f.stored(), null)
+  stop(); f.dispose()
+})
+
+test('HTTP 已允许目标可撤销，无自动授权或本地持久化', async () => {
+  const requests = []
+  const f = harness({ result: { value: { repositories: [{ ...httpRepo, refresh: { ...httpRepo.refresh, httpAllowed: true } }] } },
+    confirmImpl: () => assert.fail('Revocation does not need a grant confirmation'),
+    fetchImpl: (url, options) => { requests.push({ url, options }); return Promise.resolve(response({ repositories: [] })) },
+  })
+  const tree = f.render(state, 'settings.section')
+  const stop = f.effects[0]()
+  await flush()
+  assert.equal(requests.length, 1)
+  button(tree, 'revokeHttp').props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(requests[1].options.body), { sessionId: 'current', targetId: 'exact-target', allowed: false })
+  assert.equal(f.stored(), null)
+  stop(); f.dispose()
+})
+
+test('最近错误限制五条且用 React 文本，不持久化；清空后重查', async () => {
+  const requests = []
+  const errors = Array.from({ length: 7 }, (_, index) => ({ time: 1700000000000, project: 'project', stage: 'fetch',
+    code: 'NETWORK', message: `<img onerror=evil()> error-${index}`, count: 2 }))
+  const f = harness({ result: { value: { repositories: [], errors } }, fetchImpl: (url, options) => {
+    requests.push({ url, options }); return Promise.resolve(response({ repositories: [], errors: [] }))
+  } })
+  const tree = f.render(state, 'settings.section')
+  const rows = elements(tree).filter(node => node.type === 'li')
+  assert.equal(rows.length, 5)
+  assert.ok(rows[0].props.children[0].includes('<img onerror=evil()> error-0'))
+  assert.ok(elements(tree).every(node => !node.props?.dangerouslySetInnerHTML))
+  const stop = f.effects[0]()
+  await flush()
+  button(tree, 'clearErrors').props.onClick()
+  await flush()
+  assert.deepEqual(requests.map(request => request.url), ['/git-statusline/diagnostics', '/git-statusline/clear-errors', '/git-statusline/diagnostics'])
+  assert.equal(requests[1].options.body, '{"sessionId":"current"}')
+  assert.equal(f.stored(), null)
+  stop(); f.dispose()
+})
+
+test('手动刷新仅发送当前 sessionId，同种点击去重，完成后重查诊断', async () => {
+  const requests = [], finishes = []
+  const f = harness({ fetchImpl: (url, options) => {
+    requests.push({ url, options })
+    return new Promise(resolve => finishes.push(resolve))
+  } })
+  const tree = f.render(state, 'settings.section')
+  const stop = f.effects[0]()
+  button(tree, 'refreshNow').props.onClick()
+  button(tree, 'refreshNow').props.onClick()
+  assert.deepEqual(requests.map(request => request.url), ['/git-statusline/diagnostics', '/git-statusline/refresh'])
+  assert.equal(requests[1].options.body, '{"sessionId":"current"}')
+  assert.equal(requests[1].options.credentials, 'same-origin')
+  // 旧诊断仍在进行时，操作完成必须安排一次新的诊断，而非丢掉重查。
+  finishes[1](response({ repositories: [] }))
+  await flush()
+  assert.equal(requests.length, 2)
+  finishes[0](response({ repositories: [] }))
+  await flush()
+  assert.equal(requests[2].url, '/git-statusline/diagnostics')
+  stop()
+  assert.equal(requests[2].options.signal.aborted, true)
+  finishes[2](response({ repositories: [] }))
+  await flush()
+  f.dispose()
+})
+
+test('Settings 切换目录中止诊断与操作，迟到错误不显示或存储', async () => {
+  const requests = []
+  const f = harness({ fetchImpl: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })) })
+  const tree = f.render(state, 'settings.section')
+  const stopOld = f.effects[0]()
+  button(tree, 'refreshNow').props.onClick()
+  f.render({ ...state, projectionsBySession: { current: { values: { workingDirectory: '/new' } } } }, 'settings.section')
+  stopOld()
+  const stopNew = f.effects[1]()
+  assert.ok(requests[0].options.signal.aborted)
+  assert.ok(requests[1].options.signal.aborted)
+  assert.equal(f.effects[1].deps[1], '/new')
+  requests[0].resolve(response({ repositories: [{ name: 'old' }] }))
+  requests[1].reject(new Error('secret error'))
+  await flush()
+  assert.equal(f.changes.filter(value => value !== null).length, 0)
+  assert.equal(f.stored(), null)
+  stopNew(); f.dispose()
+})
+
+test('会话或目录切换在 effect 运行前也不渲染旧结果或旧 HTTP 目标', () => {
+  const f = harness({ result: { value: { repositories: [httpRepo] }, sessionId: 'current', cwd: '/project' } })
+  const changed = { ...state, projectionsBySession: { current: { values: { workingDirectory: '/new' } } } }
+  assert.equal(f.render(changed), null)
+  const settings = f.render(changed, 'settings.section')
+  assert.equal(button(settings, 'allowHttp'), undefined)
+  f.dispose()
 })

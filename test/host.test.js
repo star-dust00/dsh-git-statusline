@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { createStatusHandler, apply, inject } from '../lib/index.js'
+import { createStatusHandler, createApiHandler, apply, inject } from '../lib/index.js'
 
 function fixture({ peer = { principal: { kind: 'owner' } }, method = 'POST', body = '{"sessionId":"session-test"}', contentType = 'application/json', exists = true, remote = false, fails = false } = {}) {
   let queried
@@ -63,14 +63,68 @@ test('读取失败报告原因类别而不泄露底层路径', async () => {
   assert.equal(f.res.body.error, 'Git branches unavailable')
 })
 
-test('Host 路由声明认证，并把 disposer 交给 effect', () => {
-  let route, disposed = false, cleanup
+test('Host 全部路由声明认证，卸载清理全部注册与后台服务', async () => {
+  const routes = []
+  let disposed = 0, cleanup
   apply({
     effect(fn) { cleanup = fn() },
-    webServer: { register(value) { route = value; return () => { disposed = true } } },
+    webServer: { register(value) { routes.push(value); return () => { disposed++ } } },
   })
-  assert.equal(route.auth, 'required')
-  assert.equal(route.path, '/git-statusline/status')
+  assert.equal(routes.length, 5)
+  assert.ok(routes.every(route => route.auth === 'required'))
+  assert.deepEqual(routes.map(route => route.path), [
+    '/git-statusline/status', '/git-statusline/diagnostics', '/git-statusline/refresh',
+    '/git-statusline/http-permission', '/git-statusline/clear-errors',
+  ])
   assert.deepEqual(inject, ['webServer', 'sessions', 'workingDirectory'])
-  cleanup(); assert.equal(disposed, true)
+  await cleanup(); assert.equal(disposed, 5)
+})
+
+function apiFixture(action, body = { sessionId: 'session-test' }, peer = { principal: { kind: 'owner' } }) {
+  const calls = []
+  const service = {
+    async status(cwd, options) { calls.push(['status', cwd, options]); return { repositories: [], truncated: false, errors: [{ message: 'sanitized detail' }] } },
+    async setHttpPermission(...args) { calls.push(['permission', ...args]) },
+    clearErrors() { calls.push(['clear']) },
+  }
+  const session = { id: 'session-test', header: { cwd: '/original' } }
+  const ctx = {
+    sessions: { get: id => id === session.id ? session : undefined },
+    workingDirectory: { get: () => '/committed', host: () => undefined },
+  }
+  const req = Readable.from([Buffer.from(JSON.stringify(body))])
+  req.method = 'POST'; req.headers = { 'content-type': 'application/json' }
+  const res = { setHeader() {}, writeHead(status) { this.status = status }, end(text) { this.body = JSON.parse(text) } }
+  return { calls, res, run: () => createApiHandler(ctx, service, action)(req, res, peer) }
+}
+
+test('状态栏不暴露具体错误，设置页仅读取不触发fetch', async () => {
+  const status = apiFixture('status'); await status.run()
+  assert.equal(status.res.body.value.errors, undefined)
+  assert.equal(status.calls[0][2].auto, true)
+  const diagnostics = apiFixture('diagnostics'); await diagnostics.run()
+  assert.equal(diagnostics.res.body.value.errors[0].message, 'sanitized detail')
+  assert.equal(diagnostics.calls[0][2].auto, false)
+  assert.equal(diagnostics.calls[0][2].force, false)
+})
+
+test('手动刷新显式force，HTTP授权只接受当前targetId而非URL', async () => {
+  const refresh = apiFixture('refresh'); await refresh.run()
+  assert.equal(refresh.calls[0][2].force, true)
+  const targetId = 'a'.repeat(64)
+  const grant = apiFixture('http-permission', { sessionId: 'session-test', targetId, allowed: true }); await grant.run()
+  assert.deepEqual(grant.calls[0], ['permission', '/committed', targetId, true, { projectPathKey: '/original' }])
+  assert.equal(grant.calls[1][2].auto, false)
+  const bad = apiFixture('http-permission', { sessionId: 'session-test', targetId, allowed: true, url: 'http://arbitrary' }); await bad.run()
+  assert.equal(bad.res.status, 400); assert.equal(bad.calls.length, 0)
+  const forged = apiFixture('http-permission', { sessionId: 'session-test', targetId: 'invalid', allowed: true }); await forged.run()
+  assert.equal(forged.res.status, 400)
+})
+
+test('清空最近错误不启动fetch，非owner不能授权HTTP', async () => {
+  const clear = apiFixture('clear-errors'); await clear.run()
+  assert.equal(clear.calls[0][0], 'clear')
+  assert.equal(clear.calls[1][2].auto, false)
+  const denied = apiFixture('http-permission', { sessionId: 'session-test', targetId: 'a'.repeat(64), allowed: true }, { principal: { kind: 'viewer' } })
+  await denied.run(); assert.equal(denied.res.status, 403); assert.equal(denied.calls.length, 0)
 })

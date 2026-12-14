@@ -32,6 +32,7 @@ function fake(t, options = {}) {
     }
     if (args[0] === 'remote') return state.effective || state.url
     if (args[0] === 'rev-parse') {
+      if (state.rootError && args[1] === '--show-toplevel') throw state.rootError
       if (args[1] === '--show-toplevel' || args[1] === '--git-common-dir') return path
       if (args[1] === '--short') return 'abc1234'
       if (args[1] === '--is-shallow-repository') return String(state.shallow)
@@ -276,6 +277,16 @@ test('HTTP confirmation receives the exact origin port and repository path', asy
   const f = fake(t, { url: 'http://internal.test:8080/team/backend.git' })
   const result = await f.service.status(f.path, { auto: false })
   assert.equal(result.repositories[0].refresh.remoteLabel, 'http://internal.test:8080/team/backend.git')
+})
+
+test('root Git failures are visible and have only sanitized in-memory diagnostics', async t => {
+  const f = fake(t, { rootError: Object.assign(new Error('cannot run Git'), { code: 'unavailable' }) })
+  const result = await f.service.status(f.path, { auto: false })
+  assert.equal(result.unavailable, true)
+  assert.equal(result.errors.length, 1)
+  assert.equal(result.errors[0].stage, 'discovery')
+  assert.equal(result.errors[0].code, 'unavailable')
+  assert.equal(f.calls.filter(call => call.args.includes('fetch')).length, 0)
 })
 
 test('HTTP permissions and successful counts are cleared on service reload', async t => {
