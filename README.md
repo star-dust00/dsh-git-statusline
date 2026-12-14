@@ -31,10 +31,30 @@ project/                 # 外层无需 git init
 
 原有简洁的 `↑2` / `↓1` 保留，**每个仓库单独计算**：
 
-- `↑2`：HEAD 相对本地 upstream 引用领先 2 个提交。
-- `↓1`：HEAD 相对本地 upstream 引用落后 1 个提交。
-- 不自动 `fetch`，不推送，不拉取；远端有新提交但本地尚未 fetch 时，计数可能尚未反映远端实际状态。
+- `↑2`：HEAD 相对上游领先 2 个提交；`↓1`：HEAD 相对上游落后 1 个提交。
+- 初次先显示已有的本地比较结果；后台定向 fetch 完成后改用刷新后的上游计算。悬停注明计数来源和最近成功时间。
+- 支持低频自动 fetch，不执行 pull、merge、rebase 或 push。fetch 只下载 Git 对象、写入 `refs/dsh-git-statusline/*` 专用引用，不改普通 upstream 引用、HEAD、工作树、暂存区和 FETCH_HEAD。
+- 远端强推按实际历史重新比较；远端分支删除或刷新失败时保留上次成功结果并加 `!`，悬停注明旧值。尚无完整历史、浅克隆或比较失败显示 `↕?`，不把未知计数当成 0。
 - 不再执行 `git status` 或 `git diff`，不统计新增/删除行数或扫描未跟踪文件。
+
+## HTTP、HTTPS、SSH 与凭据
+
+- HTTPS 优先，保留证书验证。匿名公共仓库不需要凭据插件；私有仓库使用已有的系统 Git credential helper。
+- Git Forge 是可选增强。已启用时通过 DSH 的可信 shell 环境元数据绑定原始会话工作区，复用其 HTTPS helper；不直接读取 token 或 secret 文件。
+- 内网 HTTP 是正式支持场景，但必须在设置页对显示的完整目标明确确认明文认证风险。许可绑定当前仓库、工作区、URL 与分支目标；目标变化后重新确认，不自动降级 HTTPS。
+- HTTP/SSH 不伪装为 HTTPS 向 Forge 获取凭据。本次 Git 进程恢复系统助手；GCM 的 `allowUnsafeRemotes` 仅对已允许的精确 HTTP URL 生效，不修改全局配置。现有系统助手没有可用账号时仍会失败，不能自动复制 Forge 中的 token。
+- Forge 生成配置通常包含原系统 Git 配置的 include：支持单个显式全局文件或系统默认 XDG/HOME 双文件恢复。无法安全恢复时明确提示配置错误，不静默换身份。
+- SSH 支持常见 `git@host:path`、`ssh://user@host:port/path`，使用系统 OpenSSH 与既有密钥、代理和 SSH 配置。保留 OpenSSH 自定义密钥参数；禁止交互、自动信任未知主机。PuTTY/plink 或未知包装器目前明确提示不支持，不悄悄换成其他身份。
+- 后台不会弹出登录界面；请先通过 IDE/系统工具配置凭据或解锁 ssh-agent。凭据缺失、权限不足、证书过期、代理或 SSH 信任问题会显示简短失败标记。
+- 不设置 `sslVerify=false`，不跟随 HTTP 重定向，不允许 URL 内嵌用户名/密码、执行型 remote helper、file/ext/git 协议。Git URL 重写改变传输协议时明确拒绝；本版不自动修正用户的 `insteadOf` 配置。
+
+## 设置页与最近错误
+
+除原位置设置外，提供每项目的协议、凭据方式、最近成功时间、下次重试时间，以及“立即刷新”“清空错误”和 HTTP 允许/撤销按钮。
+
+最近 **5 条**错误仅保存在 Host 内存，按最新优先展示，重复错误合并次数；脱敏并截断，不展示完整原始 stderr。具体错误不写文件、localStorage、会话日志、控制台或遥测；使用有界管道，不使用落盘 spill。
+
+HTTP 许可也只存在 Host 内存，重启/卸载后需重新确认。浏览器仅保存显示位置，不保存许可、凭据或错误。清空错误不启动 fetch；打开设置页查看诊断也不自动 fetch，但“立即刷新”会显式触发。
 
 ## 显示位置
 
@@ -52,12 +72,15 @@ project/                 # 外层无需 git init
 
 ## 性能与扫描边界
 
-- 查询只读，Git 命令有超时和 64 KiB 输出上限，Windows 不弹控制台窗口。
+- 本地查询只读，网络 fetch 会下载对象和写入插件专用引用；所有命令有 64 KiB 输出上限，Windows 不弹控制台窗口。
 - 最多向下发现 **3 层、200 个目录、20 个仓库**；达到扫描边界时显示 `…` 并提示可能还有其他仓库。
 - 不进入隐藏目录、`node_modules`、`dist`、`build`、`target`、`vendor`，不跟随目录符号链接或 Windows junction。
 - 发现一个仓库后不继续扫描其内部，避免把子模块误当作独立前后端项目。
 - 仓库发现缓存 2 秒，最多缓存 50 个会话目录。同目录的并发请求共享查询；分支和领先/落后每次请求重新读取。
-- 页面可见时每 5 秒刷新，重新聚焦或恢复可见立即刷新；切会话、关闭状态栏或卸载插件时中止请求、清理计时器，不允许旧请求覆盖新会话。
+- 页面可见时每 5 秒读取本地状态；自动网络刷新约每 5 分钟（少量错峰），手动刷新最短 30 秒。全插件最多一个网络任务，同工作区同目标去重。
+- 普通失败按 5/10/20/30 分钟退避；认证、证书及 SSH 信任失败不早于 30 分钟自动重试。凭据配置解析最多 10 秒，网络 Git 最多 30 秒，卸载中止并等待进程结束。
+- 切会话或关闭状态栏清理浏览器计时/请求，不再产生新的自动刷新请求；已有的后台任务受超时限制。卸载清理后台任务、许可与错误，旧结果不能覆盖新会话。
+- 不获取 tags、不递归子模块、不 prune、不运行自动维护；禁止部分克隆隐式 lazy fetch，缺少完整历史时保持未知。
 
 ## DSH 0.3 适配与安全
 
@@ -65,7 +88,7 @@ project/                 # 外层无需 git init
 - Client 只从模块表读取共享 React，使用 DSH Slot 标准 `useSessions` selector 和 `sessionId`，不访问 `uiSession.current` 等私有字段。
 - Host 使用 `workingDirectory.get(session)` 获取已提交的会话目录，跟随 DSH 的工作目录变化。
 - HTTP 路由声明 `auth: required`，仅向宿主认证的 owner 开放；分享读者不访问仓库信息。
-- 请求只接受 `sessionId`，不接受客户端传入的任意 `cwd`；未活动会话不会回退到宿主进程目录。
+- 请求只接受 `sessionId` 和特定操作需要的目标标识/允许状态，不接受客户端传入的任意 `cwd`、URL、凭据或 Git 参数；未活动会话不会回退到宿主进程目录。状态栏接口不暴露具体错误，仅设置页诊断接口提供脱敏错误。
 - 本版仅查询**本地执行主机**的 Git。会话选择 SSH 等远程执行主机时明确提示不可用，不错误读取同名本地路径。
 
 ## 安装
@@ -92,10 +115,14 @@ dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.3.0
 node --test
 ```
 
-覆盖真实临时 Git 仓库的前后端发现、不同分支、worktree、尚无提交、分离 HEAD、领先/落后、上游缺失、扫描边界、缓存与并发；还覆盖 Host 认证/目录边界和 Client 卸载/切会话竞态。
+覆盖真实临时 Git 仓库的前后端发现、worktree、分支与领先/落后，Host 认证和 Client 生命周期；覆盖凭据插件有无、系统配置恢复、HTTP 精确授权、SSH 参数、超时退避、跨工作区隔离、最近错误脱敏与不落盘。
+
+`test/http-fetch.test.js` 在临时本地 HTTP 服务器上通过系统 Git 实际下载未知提交，验证准确计数且普通引用/HEAD/工作树不变；其他安全与认证失败通过虚构数据和 DI 验证，不访问用户内网仓库或真实凭据。SSH 参数测试不是对实际内网 SSH 服务器的连接验收。
 
 `test/compat.test.js` 在提供 `DSH_INSTALL_DIR` 时调用已安装 DSH 的 `evaluatePluginCompatibility`，同时确认每个 `dsh.client.inject` 模块真实存在。Desktop ASAR 使用 `DSH_NODE_EXECUTABLE`（DSH 注入的 Electron 运行时），不解包宿主或安装新软件。未提供安装位置时只跳过该项，其他静态契约和功能测试仍执行，不把跳过当作兼容成功。
 
 ## 升级说明
 
-0.3.0 是面向 DSH 0.3 的重构：保留显示位置、分支和 `↑` / `↓`；增加外层无 Git 的多项目支持；移除改动行数与工作区干净标记。旧版 `getGitStatus` 和解析函数不再导出，Git 模块提供 `getProjectBranches(cwd)`。
+0.3.0 是面向 DSH 0.3 的重构：保留显示位置、分支和 `↑` / `↓`；增加外层无 Git 的多项目、低频定向 fetch、HTTP/SSH 兼容和内存最近错误；移除 diff 行数与工作区干净标记。旧版 `getGitStatus` 和解析函数不再导出，Git 模块提供 `getProjectBranches(cwd)`。
+
+当前开发分支不等于已发布版本；未安装到 profile 前，真实 DSH 界面与用户内网凭据仍需在用户环境中验收。
