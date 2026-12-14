@@ -131,9 +131,14 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
   assert.equal(expanded.props.children.length, 2)
   const menu = expanded.props.children[1]
   assert.ok(menu)
-  assert.equal(menu.props.style.bottom, 'calc(100% + 6px)')
+  assert.equal(menu.props.style.bottom, 'calc(100% + 8px)')
+  // 面板有标题头 + 结构化仓库行（圆点/名称/分支chip/徽章）。
+  assert.ok(elements(menu).some(node => node.props?.style?.textTransform === 'uppercase'))
   const items = elements(menu).filter(node => node.props?.role === 'menuitem')
-  assert.deepEqual(items.map(item => textOf(item)), ['frontend: main ↑2', 'backend: develop'])
+  assert.equal(items.length, 2)
+  assert.equal(textOf(items[0]), 'frontendmain↑2')
+  assert.equal(textOf(items[1]), 'backenddevelop')
+  assert.ok(elements(items[0]).some(node => node.props?.style?.width === '7px'), '有状态圆点')
   // apply 层注册的 document 监听：点击锚点内不关闭，点击外部关闭，Escape 关闭。
   const onPointer = [...f.win.document.__listeners('pointerdown')].at(-1)
   const onKey = [...f.win.document.__listeners('keydown')].at(-1)
@@ -190,13 +195,17 @@ test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不�
   assert.ok(extra.props.style.background)
   assert.ok(extra.props.style.border)
   assert.ok(extra.props.style.borderRadius)
-  // 展开后错误仓库用错误色，未知上游用警告色。
+  // 展开后是结构化面板：领先/落后用带底色的徽章，错误用错误色徽章。
   trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
   const menu = f.render(state).props.children[1]
-  const menuSpans = elements(menu).filter(node => node.type === 'span')
-  const menuKeys = Object.fromEntries(menuSpans.map(span => [`${span.props.key}`, span.props.style?.color]))
-  assert.match(menuKeys.unknown, /^var\(--dsw-alias-state-warn-primary/)
-  assert.match(menuKeys.error, /^var\(--dsw-alias-state-error-primary/)
+  const badgeNodes = elements(menu).filter(node => node.props?.style?.border && node.props?.style?.borderRadius === '5px')
+  const badgeColors = badgeNodes.map(node => node.props.style.color)
+  assert.ok(badgeColors.some(c => c.startsWith('var(--dsw-alias-state-success-primary')), '领先徽章用成功色')
+  assert.ok(badgeColors.some(c => c.startsWith('var(--dsw-alias-state-warn-primary')), '落后徽章用警告色')
+  const errorColors = elements(menu)
+    .filter(node => node.type === 'span' && node.props?.style?.color?.startsWith('var(--dsw-alias-state-error-primary'))
+    .map(node => node.props.style.color)
+  assert.ok(errorColors.length > 0, '错误仓库用错误色徽章')
   f.dispose()
 })
 
