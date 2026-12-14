@@ -9,11 +9,17 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
   const windowListeners = new Map(), documentListeners = new Map(), timers = new Map()
   let module, serial = 0, fetchCalls = 0, stored = config
   const runtime = { current: null }
+  const stateValues = [result]
+  let stateIndex = 0
   const React = {
     createElement(type, props, ...children) { return { type, props: { ...props, children } } },
     useCallback: fn => fn,
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
-    useState: () => [result, value => changes.push(value)],
+    useState: (initial) => {
+      const index = stateIndex++
+      if (!(index in stateValues)) stateValues[index] = initial
+      return [stateValues[index], value => { stateValues[index] = value; changes.push(value) }]
+    },
     useRef: () => runtime,
     useEffect(fn, deps) { fn.deps = deps; effects.push(fn) },
   }
@@ -50,6 +56,7 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
   function render(state, position = 'sidebar.footer.action', props = {}) {
     const entry = registrations.get(position)
     assert.ok(entry)
+    stateIndex = 0
     const element = entry({ useSessions: selector => selector(state), wide: true, ...props })
     return element && typeof element.type === 'function' ? element.type(element.props) : element
   }
@@ -57,6 +64,7 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
     dispose() { for (const fn of disposers) fn?.() } }
 }
 const state = { byId: { current: { id: 'current', cwd: '/project', retainedBy: { mainView: 1 } } } }
+const POSITION_COUNT = 5
 
 test('根目录Git不可用仍显示简洁错误而不是空隐藏', () => {
   const f = harness({ result: { value: { repositories: [], truncated: false, unavailable: true } } })
@@ -88,15 +96,27 @@ test('非法位置回退，关闭位置不注册状态也不请求', () => {
   assert.equal(off.fetchCalls(), 0)
 })
 
-test('各项目分支与领先落后分别显示，无 upstream 不冒充已推送', () => {
+test('各项目分支与领先落后在底部下拉中分别显示，无 upstream 不冒充已推送', () => {
   const f = harness({ result: { value: { repositories: [
     { name: 'frontend', path: '/frontend', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 0 },
     { name: 'backend', path: '/backend', branch: 'develop', upstream: null, ahead: null, behind: null },
   ], truncated: false } } })
   const row = f.render(state)
-  assert.equal(row.props.children[0].props.children[0], 'frontend: main ↑2 · backend: develop')
-  assert.ok(row.props.title.includes('noUpstream'))
-  assert.equal(row.props.title.includes('✓'), false)
+  // 底栏只显示简短摘要，不横排所有仓库。
+  assert.equal(row.props.children[0].props.children[0], '2 reposUnit')
+  assert.ok(row.props.children[0].props.title.includes('frontend: main ↑2'))
+  assert.ok(row.props.children[0].props.title.includes('backend: develop'))
+  assert.ok(row.props.children[0].props.title.includes('noUpstream'))
+  assert.equal(row.props.children[0].props.title.includes('✓'), false)
+  // 点击向上展开逐项显示。
+  const trigger = row.props.children[0]
+  trigger.props.onClick()
+  const expanded = f.render(state)
+  const menu = expanded.props.children[1]
+  assert.ok(menu)
+  assert.equal(menu.props.style.bottom, 'calc(100% + 6px)')
+  const items = elements(menu).filter(node => node.props?.role === 'menuitem')
+  assert.deepEqual(items.map(item => item.props.children[0]), ['frontend: main ↑2', 'backend: develop'])
   f.dispose()
 })
 
@@ -128,6 +148,21 @@ test('轮询去重，卸载中止请求并拒绝旧会话结果', async () => {
   finish({ ok: true, json: async () => ({ ok: true, value: { repositories: [{ name: 'old', branch: 'old' }] } }) })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(f.changes.filter(value => value !== null).length, 0)
+  f.dispose()
+})
+
+test('设置页下拉选项显式设置宿主主题色，修复深色模式看不清', () => {
+  const f = harness()
+  const settings = f.registrations.get('settings.section')({ close() {} })
+  const select = settings.props.children[1].props.children[2]
+  assert.ok(select.props.style.colorScheme)
+  assert.equal(select.props.style.background, 'var(--dsw-alias-bg-layer-1)')
+  const options = elements(select).filter(node => node.type === 'option')
+  assert.equal(options.length, POSITION_COUNT)
+  for (const option of options) {
+    assert.equal(option.props.style.background, 'var(--dsw-alias-bg-layer-1)')
+    assert.equal(option.props.style.color, 'var(--dsw-alias-label-primary)')
+  }
   f.dispose()
 })
 
@@ -183,9 +218,10 @@ test('会话切换立即使用新 sessionId，旧请求被中止', () => {
 test('状态栏标识未知上游与刷新失败，悬停注明旧计数及重试时间', () => {
   const f = harness({ result: { value: { repositories: [{ ...httpRepo, ahead: null, behind: null }] } } })
   const row = f.render(state)
-  assert.equal(row.props.children[0].props.children[0], 'project: main ↕? !')
+  const trigger = row.props.children[0]
+  assert.ok(trigger.props.title.includes('project: main ↕? !'))
   for (const label of ['localCounts', 'lastSuccess', 'nextAttempt', 'protocol: http', 'credentials: system']) {
-    assert.ok(row.props.title.includes(label), label)
+    assert.ok(trigger.props.title.includes(label), label)
   }
   f.dispose()
 })
