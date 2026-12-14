@@ -176,22 +176,27 @@ test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不�
   const trigger = row.props.children[0]
   const spans = elements(trigger).filter(node => node.type === 'span')
   const byKey = Object.fromEntries(spans.map(span => [span.props.key, span.props.style?.color]))
-  // 四类状态色互不相同，且都来自宿主语义令牌。
-  assert.equal(byKey.branch, 'var(--dsw-alias-label-primary)')
-  assert.equal(byKey.ahead, 'var(--dsw-alias-state-success-primary)')
-  assert.equal(byKey.behind, 'var(--dsw-alias-state-warn-primary)')
-  assert.equal(byKey.extra, 'var(--dsw-alias-brand-primary)')
+  // 四类状态色互不相同，且都以宿主语义令牌开头（可带兜底色）。
+  assert.match(byKey.branch, /^var\(--dsw-alias-label-primary/)
+  assert.match(byKey.ahead, /^var\(--dsw-alias-state-success-primary/)
+  assert.match(byKey.behind, /^var\(--dsw-alias-state-warn-primary/)
+  assert.match(byKey.extra, /^var\(--dsw-alias-brand-primary/)
   assert.equal(new Set([byKey.branch, byKey.ahead, byKey.behind, byKey.extra]).size, 4)
   for (const color of Object.values(byKey)) {
-    assert.match(color, /^var\(--dsw-alias-[a-z0-9-]+\)$/, `必须使用宿主令牌而非写死颜色：${color}`)
+    assert.match(color, /^var\(--dsw-alias-[a-z0-9-]+\s*,/, `必须使用宿主令牌+兜底色：${color}`)
   }
+  // 额外仓库是醒目徽章：带底色、边框、圆角。
+  const extra = elements(trigger).find(node => node.props?.key === 'extra')
+  assert.ok(extra.props.style.background)
+  assert.ok(extra.props.style.border)
+  assert.ok(extra.props.style.borderRadius)
   // 展开后错误仓库用错误色，未知上游用警告色。
   trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
   const menu = f.render(state).props.children[1]
   const menuSpans = elements(menu).filter(node => node.type === 'span')
   const menuKeys = Object.fromEntries(menuSpans.map(span => [`${span.props.key}`, span.props.style?.color]))
-  assert.equal(menuKeys.unknown, 'var(--dsw-alias-state-warn-primary)')
-  assert.equal(menuKeys.error, 'var(--dsw-alias-state-error-primary)')
+  assert.match(menuKeys.unknown, /^var\(--dsw-alias-state-warn-primary/)
+  assert.match(menuKeys.error, /^var\(--dsw-alias-state-error-primary/)
   f.dispose()
 })
 
@@ -202,9 +207,9 @@ test('会话顶部与输入框上方位置同样按状态着色', () => {
   const header = f.render(state, 'conversation.session.header.actions')
   const colored = elements(header).filter(node => node.type === 'span' && node.props.style?.color)
   const colors = colored.map(node => node.props.style.color)
-  assert.ok(colors.includes('var(--dsw-alias-label-primary)'), '分支名用主文字色')
-  assert.ok(colors.includes('var(--dsw-alias-state-success-primary)'), '领先用成功色')
-  assert.ok(colors.includes('var(--dsw-alias-state-warn-primary)'), '落后用警告色')
+  assert.ok(colors.some(color => color.startsWith('var(--dsw-alias-label-primary')), '分支名用主文字色')
+  assert.ok(colors.some(color => color.startsWith('var(--dsw-alias-state-success-primary')), '领先用成功色')
+  assert.ok(colors.some(color => color.startsWith('var(--dsw-alias-state-warn-primary')), '落后用警告色')
   assert.ok(colors.every(color => /^var\(--dsw-alias-/.test(color)))
   f.dispose()
 })
