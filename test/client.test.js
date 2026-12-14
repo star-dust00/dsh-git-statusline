@@ -29,12 +29,19 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
     confirm: confirmImpl,
     setInterval(fn) { const id = ++serial; timers.set(id, fn); return id },
     clearInterval: id => timers.delete(id),
-    addEventListener: (key, fn) => windowListeners.set(key, fn),
-    removeEventListener: key => windowListeners.delete(key),
+    addEventListener: (key, fn) => {
+      if (!windowListeners.has(key)) windowListeners.set(key, new Set())
+      windowListeners.get(key).add(fn)
+    },
+    removeEventListener: (key, fn) => windowListeners.get(key)?.delete(fn),
     document: {
       hidden: false,
-      addEventListener: (key, fn) => documentListeners.set(key, fn),
-      removeEventListener: key => documentListeners.delete(key),
+      addEventListener: (key, fn) => {
+        if (!documentListeners.has(key)) documentListeners.set(key, new Set())
+        documentListeners.get(key).add(fn)
+      },
+      removeEventListener: (key, fn) => documentListeners.get(key)?.delete(fn),
+      __listeners: key => documentListeners.get(key) ?? new Set(),
     },
   }
   vm.runInNewContext(source, {
@@ -69,7 +76,7 @@ const POSITION_COUNT = 5
 test('根目录Git不可用仍显示简洁错误而不是空隐藏', () => {
   const f = harness({ result: { value: { repositories: [], truncated: false, unavailable: true } } })
   const row = f.render(state)
-  assert.equal(row.props.children[1].props.children[0], 'unavailable')
+  assert.equal(row.props.children[0].props.children[0], 'unavailable')
   f.dispose()
 })
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -103,27 +110,37 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
   ], truncated: false } } })
   const row = f.render(state)
   // 底栏直接显示第一个仓库，不显示"N个仓库"摘要、不横排全部。
-  const trigger = row.props.children[1]
+  const trigger = row.props.children[0]
   assert.equal(trigger.props.children[0], 'frontend: main ↑2')
   assert.equal(trigger.props.children[1], ' +1')
   assert.ok(trigger.props.title.includes('backend: develop'))
   assert.ok(trigger.props.title.includes('noUpstream'))
   assert.equal(trigger.props.title.includes('✓'), false)
-  // 点击向上展开逐项显示，含全屏遮罩。
-  trigger.props.onClick()
+  // 点击按钮展开：传入带 currentTarget/stopPropagation 的事件对象。
+  const anchor = { contains: target => target === anchor || target === buttonNode }
+  const buttonNode = { id: 'trigger' }
+  trigger.props.onClick({ currentTarget: anchor, stopPropagation() {} })
   const expanded = f.render(state)
-  const backdrop = expanded.props.children[0]
-  const menu = expanded.props.children[2]
-  assert.ok(backdrop)
+  assert.equal(expanded.props.children.length, 2)
+  const menu = expanded.props.children[1]
   assert.ok(menu)
   assert.equal(menu.props.style.bottom, 'calc(100% + 6px)')
   const items = elements(menu).filter(node => node.props?.role === 'menuitem')
   assert.deepEqual(items.map(item => item.props.children[0]), ['frontend: main ↑2', 'backend: develop'])
-  // 点击遮罩关闭。
-  backdrop.props.onClick()
-  const closed = f.render(state)
-  assert.equal(closed.props.children[0], null)
-  assert.equal(closed.props.children[2], null)
+  // apply 层注册的 document 监听：点击锚点内不关闭，点击外部关闭，Escape 关闭。
+  const onPointer = [...f.win.document.__listeners('pointerdown')].at(-1)
+  const onKey = [...f.win.document.__listeners('keydown')].at(-1)
+  assert.ok(onPointer && onKey)
+  onPointer({ target: buttonNode })
+  assert.ok(f.render(state).props.children[1], '点击按钮内不应关闭')
+  onPointer({ target: { outside: true } })
+  assert.equal(f.render(state).props.children[1], null, '点击外部应关闭')
+  // 再次展开后用 Escape 关闭。
+  const trigger2 = f.render(state).props.children[0]
+  trigger2.props.onClick({ currentTarget: anchor, stopPropagation() {} })
+  assert.ok(f.render(state).props.children[1])
+  onKey({ key: 'Escape' })
+  assert.equal(f.render(state).props.children[1], null, 'Escape 应关闭')
   f.dispose()
 })
 
@@ -132,12 +149,12 @@ test('单个仓库直接显示该仓库，不显示数量摘要且无下拉', ()
     { name: 'backend', path: '/backend', branch: 'develop', upstream: 'origin/develop', ahead: 1, behind: 0 },
   ], truncated: false } } })
   const row = f.render(state)
-  const trigger = row.props.children[1]
+  const trigger = row.props.children[0]
   assert.equal(trigger.props.children[0], 'backend: develop ↑1')
   assert.equal(trigger.props.children[1], null)
-  trigger.props.onClick()
+  trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
   const afterClick = f.render(state)
-  assert.equal(afterClick.props.children[2], null)
+  assert.equal(afterClick.props.children[1], null)
   f.dispose()
 })
 
@@ -239,7 +256,7 @@ test('会话切换立即使用新 sessionId，旧请求被中止', () => {
 test('状态栏标识未知上游与刷新失败，悬停注明旧计数及重试时间', () => {
   const f = harness({ result: { value: { repositories: [{ ...httpRepo, ahead: null, behind: null }] } } })
   const row = f.render(state)
-  const trigger = row.props.children[1]
+  const trigger = row.props.children[0]
   assert.ok(trigger.props.title.includes('project: main ↕? !'))
   for (const label of ['localCounts', 'lastSuccess', 'nextAttempt', 'protocol: http', 'credentials: system']) {
     assert.ok(trigger.props.title.includes(label), label)
