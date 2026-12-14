@@ -195,6 +195,20 @@ test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不�
   f.dispose()
 })
 
+test('会话顶部与输入框上方位置同样按状态着色', () => {
+  const f = harness({ config: '{"position":"header"}', result: { value: { repositories: [
+    { name: 'frontend', path: '/frontend', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1 },
+  ], truncated: false } } })
+  const header = f.render(state, 'conversation.session.header.actions')
+  const colored = elements(header).filter(node => node.type === 'span' && node.props.style?.color)
+  const colors = colored.map(node => node.props.style.color)
+  assert.ok(colors.includes('var(--dsw-alias-label-primary)'), '分支名用主文字色')
+  assert.ok(colors.includes('var(--dsw-alias-state-success-primary)'), '领先用成功色')
+  assert.ok(colors.includes('var(--dsw-alias-state-warn-primary)'), '落后用警告色')
+  assert.ok(colors.every(color => /^var\(--dsw-alias-/.test(color)))
+  f.dispose()
+})
+
 test('无主视图或多个主视图时不错误选择第一条会话', () => {
   const f = harness({ result: { error: true } })
   assert.equal(f.render({ byId: {} }), null)
