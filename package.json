@@ -1,7 +1,7 @@
 {
   "name": "dsh-git-statusline",
-  "version": "0.2.1",
-  "description": "Compact Git worktree and upstream status for DSH web, placeable in the sidebar footer, session header, or above/below the composer",
+  "version": "0.3.0",
+  "description": "DSH 多项目 Git 分支与领先/落后状态栏",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -18,7 +18,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-api-session-controller",
-        "@deepseek-ai/dsh-client-ui-session"
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-locale"
       ],
       "platform": "web"
     }
@@ -32,11 +33,11 @@
     "test": "node --test"
   },
   "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-api-session-controller": ">=0.2.0-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.0-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-session": ">=0.2.0-rc.1 <0.3.0-0",
-    "react": "^18.2.0"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "react": "^19.3.1"
   }
 }

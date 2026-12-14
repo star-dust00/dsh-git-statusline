@@ -1,106 +1,101 @@
 # dsh-git-statusline
 
-DSH Web 的紧凑 Git 状态插件，参考 ccstatusline-zh 的 Git widgets。显示位置可在设置页切换：侧边栏底部（默认）、会话顶部标题后方、对话框上方、对话框下方，或关闭。
+DSH Web / Desktop 的轻量 Git 状态栏。要求 **DSH `>=0.3.0-rc.1 <0.4.0`**，使用宿主 React 19，无构建步骤，无额外运行依赖安装。
 
-要求 DSH `>=0.2.0-rc.1 <0.3.0`（本仓库 0.2.1 起）。0.1.x 请用 `v0.2.0` 或更早的 tag。
-
-显示格式：
+只显示**项目名、当前分支、简单的领先/落后提交数**，不提供 diff 或仓库管理面板：
 
 ```text
-main (+16,-2) ↑2 ↓1
+frontend: main ↑2 · backend: develop ↓1
 ```
 
-- `(+16,-2)`：已暂存和未暂存文本改动的新增/删除行数。
-- `↑2`：当前分支相对 upstream 待推送的提交数。
-- `↓1`：当前分支相对 upstream 待拉取的提交数。
-- `✓`：工作区干净，且相对 upstream 没有领先或落后。
-- 无 upstream 时不会显示错误的“已推送”结论，悬停提示会说明无法判断。
+## 单仓库与前后端子仓库
+
+- 会话目录本身位于 Git 仓库内：显示所属仓库，支持从仓库的子目录启动会话。
+- 会话目录本身不属于 Git 仓库：自动在内部发现前端、后端等独立仓库，分别显示。
+- 支持 `.git` 目录，以及 Git worktree 使用的 `.git` 文件。
+- 尚无提交的仓库仍显示初始分支；分离 HEAD 显示短提交号与 `(HEAD)`。
+- 无 upstream 不显示 `↑` / `↓`，悬停说明原因；不会用 `✓` 冒充已推送或工作区干净。
+- 本地已知 upstream 的比较失败时不显示虚假的计数，悬停提示暂不可用。
+
+例如将会话工作目录选为 `project`：
+
+```text
+project/                 # 外层无需 git init
+├─ frontend/.git/        # main
+└─ backend/.git/         # develop
+```
+
+状态栏显示 `frontend: main · backend: develop`。不存在 Git 仓库时隐藏状态栏，不要求用户给外层创建仓库。
+
+## 领先与落后
+
+原有简洁的 `↑2` / `↓1` 保留，**每个仓库单独计算**：
+
+- `↑2`：HEAD 相对本地 upstream 引用领先 2 个提交。
+- `↓1`：HEAD 相对本地 upstream 引用落后 1 个提交。
+- 不自动 `fetch`，不推送，不拉取；远端有新提交但本地尚未 fetch 时，计数可能尚未反映远端实际状态。
+- 不再执行 `git status` 或 `git diff`，不统计新增/删除行数或扫描未跟踪文件。
 
 ## 显示位置
 
-设置 → **Git 状态栏** → 显示位置。选择保存在浏览器 `localStorage`（键 `dsh-git-statusline:config`），改完立即生效，无需重启 DSH。
+设置 → **Git 状态栏**：
 
-| 位置 | DSH 插槽 | 形态 |
-| --- | --- | --- |
-| 侧边栏底部（默认） | `sidebar.footer.action` | 侧边栏一行；收起成 56px 轨道时退化为 `↑` / `↓` / `±` / `✓` 单字符 |
-| 会话顶部标题后方 | `conversation.session.header.actions` | 标题栏内的小 chip |
-| 对话框上方 | `conversation.input.dock` | 输入框上方的 chip，独占一行 |
-| 对话框下方 | `conversation.composer.dock` | 输入框下方状态行内的纯文本 |
-| 不显示 | — | 完全不注册插槽，也不发请求 |
-
-> “对话框下方”与 DSH 内置的用量统计、上下文占比同处一行且宽度预算很紧：实测带边框 chip 会把那一行挤到省略号，所以该位置改用无边框纯文本。若在意那一行，建议选“会话顶部标题后方”。
-
-## 兼容性
-
-DSH 启动时会校验插件 `package.json` 中所有 `@deepseek-ai/dsh*` peer 的版本范围是否覆盖当前运行时版本；不覆盖就打印 `skipping profile bundle` 并**静默跳过整个插件**，界面上不会有任何报错。
-
-因此本插件的 peer 范围跟随 DSH 的次版本线：
-
-| DSH 版本线 | 可用插件版本 |
+| 位置 | DSH 插槽 |
 | --- | --- |
-| `>=0.2.0-rc.1 <0.3.0` | 0.2.1 起 |
-| `0.1.x` | 0.2.0（注入的是已删除的 `@deepseek-ai/dsh-client-runtime`，在 0.2.x 上会被跳过） |
+| 侧边栏底部（默认） | `sidebar.footer.action` |
+| 会话顶部 | `conversation.session.header.actions` |
+| 输入框上方 | `conversation.input.dock` |
+| 输入框下方 | `conversation.composer.dock` |
+| 不显示 | 不注册状态组件、不轮询 |
 
-`npm test` 里有一组兼容性回归测试，会直接调用 DSH 自己的 `evaluatePluginCompatibility`（来自 `@deepseek-ai/dsh-app-boot`）复现这道闸门，并检查 `dsh.client.inject` 的每一项在已安装的 DSH 里都是真实可注入的 Web 客户端模块——避免再次出现「升级 DSH 后插件凭空消失」。找不到 DSH 安装时该组测试自动跳过（可用 `DSH_INSTALL_DIR` 指定）。
+设置沿用浏览器 `localStorage` 键 `dsh-git-statusline:config`，旧版位置偏好保留；切换后立即生效。侧边栏收起时显示一个分支符号，悬停可看全部项目。空间不足时省略文本，悬停仍提供全部仓库、路径与上游信息。支持中英文界面文案。
+
+## 性能与扫描边界
+
+- 查询只读，Git 命令有超时和 64 KiB 输出上限，Windows 不弹控制台窗口。
+- 最多向下发现 **3 层、200 个目录、20 个仓库**；达到扫描边界时显示 `…` 并提示可能还有其他仓库。
+- 不进入隐藏目录、`node_modules`、`dist`、`build`、`target`、`vendor`，不跟随目录符号链接或 Windows junction。
+- 发现一个仓库后不继续扫描其内部，避免把子模块误当作独立前后端项目。
+- 仓库发现缓存 2 秒，最多缓存 50 个会话目录。同目录的并发请求共享查询；分支和领先/落后每次请求重新读取。
+- 页面可见时每 5 秒刷新，重新聚焦或恢复可见立即刷新；切会话、关闭状态栏或卸载插件时中止请求、清理计时器，不允许旧请求覆盖新会话。
+
+## DSH 0.3 适配与安全
+
+- `engines.dsh` 明确声明兼容版本，由 DSH 官方兼容性闸门校验，不使用版本豁免。
+- Client 只从模块表读取共享 React，使用 DSH Slot 标准 `useSessions` selector 和 `sessionId`，不访问 `uiSession.current` 等私有字段。
+- Host 使用 `workingDirectory.get(session)` 获取已提交的会话目录，跟随 DSH 的工作目录变化。
+- HTTP 路由声明 `auth: required`，仅向宿主认证的 owner 开放；分享读者不访问仓库信息。
+- 请求只接受 `sessionId`，不接受客户端传入的任意 `cwd`；未活动会话不会回退到宿主进程目录。
+- 本版仅查询**本地执行主机**的 Git。会话选择 SSH 等远程执行主机时明确提示不可用，不错误读取同名本地路径。
 
 ## 安装
 
-① ② ③ 在 DSH 0.2.0-rc.1 + pnpm 11.21.0 上实测通过，③ 安装的是同一份预构建代码。插件是纯 JavaScript，`lib/` 已随仓库提交，**不需要任何构建步骤，也不会触发 pnpm 的构建授权提示**。
+源码是已经可运行的 JavaScript，不需要 `pnpm install` 或构建。
 
-**① 从 GitHub 直接安装（推荐）**
+从本地检出安装到 Desktop profile：
 
-```bash
-dsh plugin --profile web add github:pinzza/dsh-git-statusline
+```powershell
+dsh plugin --profile desktop add E:\Work_Dev\dsh-git-statusline
 ```
 
-**② 从本地检出安装**（在包含本目录的父目录执行；`dsh plugin` 会把相对路径锚定到调用目录）
+或从此仓库发布的 tag 安装：
 
-```bash
-dsh plugin --profile web add ./dsh-git-statusline
+```powershell
+dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.3.0
 ```
 
-**③ 从 Release 的预构建 tarball 安装**（与 ① 等价，离线也可用）
+> tag 命令需等待维护者实际发布 `v0.3.0`；本地开发分支本身不是已发布版本。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
 
-```bash
-curl -L -o dsh-git-statusline.tgz \
-  https://github.com/pinzza/dsh-git-statusline/releases/latest/download/dsh-git-statusline.tgz
-dsh plugin --profile web add ./dsh-git-statusline.tgz
+## 测试
+
+```powershell
+node --test
 ```
 
-> 该资产名不含版本号，`releases/latest/download/` 会随最新 Release 走，因此不需要在每次发版后改这个链接。想固定版本就用钉住 tag 的形式：`.../releases/download/v0.2.1/dsh-git-statusline.tgz`。
+覆盖真实临时 Git 仓库的前后端发现、不同分支、worktree、尚无提交、分离 HEAD、领先/落后、上游缺失、扫描边界、缓存与并发；还覆盖 Host 认证/目录边界和 Client 卸载/切会话竞态。
 
-安装后重启 `dsh web`。如果 Web 服务由其他进程管理，重启该进程并刷新 `http://127.0.0.1:3080`。
+`test/compat.test.js` 在提供 `DSH_INSTALL_DIR` 时调用已安装 DSH 的 `evaluatePluginCompatibility`，同时确认每个 `dsh.client.inject` 模块真实存在。Desktop ASAR 使用 `DSH_NODE_EXECUTABLE`（DSH 注入的 Electron 运行时），不解包宿主或安装新软件。未提供安装位置时只跳过该项，其他静态契约和功能测试仍执行，不把跳过当作兼容成功。
 
-验证插件层已加载：
+## 升级说明
 
-```bash
-dsh --profile web --dump-config | grep -A2 dsh-git-statusline
-```
-
-应能看到 `# == dsh-git-statusline` 这一层。若同时出现 `dsh: skipping profile bundle "dsh-git-statusline"`，说明 peer 版本范围不覆盖当前 DSH —— 升级插件或按上面的「兼容性」一节处理。
-
-卸载：
-
-```bash
-dsh plugin --profile web remove dsh-git-statusline
-```
-
-## 验证
-
-```bash
-node --test        # 在本目录执行：8 个测试（4 个 Git 解析 + 4 个兼容性回归）
-```
-
-插件每 5 秒固定轮询一次，并在窗口重新获得焦点时立即刷新。同一时刻最多一个进行中的请求（客户端并发去重）。Git 命令均为只读操作，设置 `GIT_OPTIONAL_LOCKS=0`。
-
-> **不显示时的排查顺序**：⓪ **插件层是否被跳过**——跑一次 `dsh --profile web --dump-config | grep -A2 dsh-git-statusline`，看不到 `# == dsh-git-statusline` 或同时出现 `skipping profile bundle` 就是 peer 版本不兼容（升级 DSH 后最常见的静默失效原因，见「兼容性」）；① 当前会话的工作目录不是 git 仓库（`isRepo=false`，插件按设计隐藏）；② 插槽位置选了「不显示」。若浏览器 Network 里根本没有 `POST /git-statusline/status`，基本可判定为 ⓪ 或 ②；有请求却无渲染则是 ①。当前会话来源：`0.2.x` 的 `sessions.list` 快照不带 `current`，当前会话由 `uiSession` 服务的 `current` 绑定源暴露（值形如 `{ key: sessionId }`），`lib/client.js` 优先读该绑定源，`list.current` 仅作防御性兜底。
-
-> **为什么 5 秒轮询不烧 CPU**：服务端每次请求先做 mtime 预检（stat `.git/HEAD` 与 `.git/index`，毫秒级）——工作区未变直接命中缓存，**连 git 进程都不拉起**；只有 index/HEAD 变化（如 git add/commit）才真正执行 git。因此轮询本身成本几乎为零，无需事件驱动或长间隔。
-
-> **性能保护**（机制借鉴自 ccstatusline 的 git 缓存设计）：Windows 挂载路径（WSL 的 `/mnt/*`，即 9P/v9fs/drvfs）上 git 遍历工作树极慢（分钟级），服务端针对慢速文件系统：
-> - **mtime 预检**：每次请求先 stat `.git/HEAD` 与 `.git/index`（两次 stat，毫秒级）——工作区未变则直接命中缓存，**连 git 进程都不拉起**；只有 index/HEAD 变化（如 git add/commit）才真正执行 git；
-> - **超时 90 秒**（快路径 5 秒），保证查询能跑完而非被反复杀掉；
-> - **完整行数统计**：`diff --numstat` 只比较已跟踪文件，实测秒级（远快于 status 的全工作树扫描），因此慢速路径同样返回 `(+x,-y)`；
-> - **结果缓存**（慢速 60s / 快速 15s，从完成时刻起算；失败/超时只缓存 10s）+ **in-flight 去重**——同目录并发请求共享一次 git 执行。
->
-> 因此 Windows 目录下的仓库可以正常显示完整 Git 状态（分支、`(+x,-y)` 行数、未跟踪数、前后提交数），且**工作区未变化时零 git 进程开销**。代价是工作区真实变化时首次查询较慢（数秒到一分钟级）。如需更快刷新，仍建议把仓库放在 Linux 原生文件系统（ext4，如 `/home`）路径下。
+0.3.0 是面向 DSH 0.3 的重构：保留显示位置、分支和 `↑` / `↓`；增加外层无 Git 的多项目支持；移除改动行数与工作区干净标记。旧版 `getGitStatus` 和解析函数不再导出，Git 模块提供 `getProjectBranches(cwd)`。
