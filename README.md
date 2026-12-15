@@ -12,7 +12,7 @@ frontend: main (+16,-2) ↑2 · backend: develop ✓
 - `↑2` / `↓1`：相对上游待推送 / 待拉取的提交数。
 - `✓`：有 upstream、领先落后都为 0，且改动数据已刷新、已跟踪文件无改动。无 upstream、比较失败或数据未刷新时不显示 `✓`，不会冒充"已推送/干净"。
 
-改动行数较慢（需要遍历工作树），只在会话一轮开始与结束时查询并缓存到内存中；每 5 秒的轮询只读取缓存，不重复跑 `git diff` 或 `git status`，因此不扫描未跟踪文件。
+改动行数较慢（需要遍历工作树），只在**会话首次打开**与**每次对话结束**时查询并缓存到内存中（通过 DSH 的 `api-session/added` 与 `api-session/status` 事件）；每 5 秒的轮询只读取缓存，不重复跑 `git diff` 或 `git status`，因此不扫描未跟踪文件。首次打开查询有去重与失败冷却，不会反复重试。
 
 ## 单仓库与前后端子仓库
 
@@ -110,7 +110,7 @@ dsh plugin --profile desktop add <仓库本地路径>
 或从此仓库发布的 tag 安装：
 
 ```powershell
-dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.3.9
+dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.4.0
 ```
 
 > 推荐用 tag 安装已发布版本；本地检出安装适用于开发调试。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
