@@ -298,35 +298,44 @@ test('改动统计只在 refreshChanges 后进入 status，失败不写缓存', 
   await failService.dispose()
 })
 
-test('首次打开事件补位缓存，重复事件去重，失败后冷却不反复重试', async t => {
+test('进入工作区有在途复用无在途新查，失败后冷却不反复重试', async t => {
   let diffCalls = 0
+  const gates = []
   const f = fake(t, { numstat: '2\t0\ta.txt\n' })
   const service = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
-    if (args[0] === 'diff') { diffCalls += 1; return '2\t0\ta.txt\n' }
+    if (args[0] === 'diff') { diffCalls += 1; return new Promise(r => gates.push(r)) }
     return f.runGit(cwd, args)
   } })
-  // 首次打开：refreshChangesIfEmpty 触发一次查询（两条 numstat）。
-  service.refreshChangesIfEmpty(f.path)
-  for (let i = 0; i < 100; i += 1) { await tick(); if (diffCalls >= 2) break }
-  assert.equal(diffCalls, 2, '两条 numstat 各一次')
+  // 进入工作区：发起一轮查询（两条 numstat 挂起）。
+  service.refreshOnOpen(f.path)
+  await tick()
+  assert.equal(gates.length, 2)
+  // 重复进入且有在途：复用，不新发起。
+  service.refreshOnOpen(f.path)
+  await tick()
+  assert.equal(gates.length, 2, '在途复用')
+  gates[0]('2\t0\ta.txt\n'); gates[1]('2\t0\ta.txt\n')
+  await tick()
   let result = await service.status(f.path, { auto: false })
   assert.equal(result.repositories[0].insertions, 4)
-  // 缓存存在后，重复的首次打开事件不再触发查询。
-  service.refreshChangesIfEmpty(f.path)
-  await service.status(f.path, { auto: false })
-  assert.equal(diffCalls, 2)
+  // 查询结束后再次进入：没有在途，发起新一轮。
+  service.refreshOnOpen(f.path)
+  await tick()
+  assert.equal(gates.length, 4, '无在途则新查')
+  gates[2]('2\t0\ta.txt\n'); gates[3]('2\t0\ta.txt\n')
+  await tick()
   await service.dispose()
 
-  // 失败场景：diff 抛错，首次补位失败，冷却期内重复事件不再重试。
+  // 失败场景：冷却期内重复进入不重试。
   let failCalls = 0
   const failService = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
     if (args[0] === 'diff') { failCalls += 1; throw new Error('diff failed') }
     return f.runGit(cwd, args)
   } })
-  failService.refreshChangesIfEmpty(f.path)
+  failService.refreshOnOpen(f.path)
   for (let i = 0; i < 100; i += 1) { await tick() }
-  assert.equal(failCalls, 2, '失败补位只跑两条 numstat 一次')
-  failService.refreshChangesIfEmpty(f.path)
+  assert.equal(failCalls, 2, '失败查询跑两条 numstat 一次')
+  failService.refreshOnOpen(f.path)
   await tick()
   assert.equal(failCalls, 2, '冷却期内不重复')
   result = await failService.status(f.path, { auto: false })
@@ -334,35 +343,88 @@ test('首次打开事件补位缓存，重复事件去重，失败后冷却不�
   await failService.dispose()
 })
 
-test('多会话快速切换只接受最后一次改动查询结果', async t => {
+test('多会话共享工作区复用在途查询，不重复发起', async t => {
   let diffCalls = 0
   const gates = []
   const f = fake(t)
   const service = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
     if (args[0] === 'diff') {
-      const index = ++diffCalls
-      return new Promise(resolve => gates.push({ index, resolve }))
+      diffCalls += 1
+      return new Promise(resolve => gates.push(resolve))
     }
     return f.runGit(cwd, args)
   } })
-  // 会话 A 触发首次查询（两条 diff 挂起）。
+  // 会话 A 触发查询（两条 diff 挂起）。
   const first = service.refreshChanges(f.path)
   await tick()
   assert.equal(gates.length, 2)
-  // 会话 B（同工作区另一会话）在 A 完成前再次触发：代次加一，启动第二批 diff。
+  // 会话 B 在 A 完成前触发：复用同一个在途查询，不再发起 diff。
   const second = service.refreshChanges(f.path)
   await tick()
-  assert.equal(gates.length, 4)
-  // 先完成旧批次（代次落后，结果必须被丢弃）。
-  gates[0].resolve('1\t0\ta.txt\n'); gates[1].resolve('1\t0\ta.txt\n')
-  await first; await tick()
-  let result = await service.status(f.path, { auto: false })
-  assert.equal(result.repositories[0].insertions, null, '旧批次结果被丢弃')
-  // 完成新批次：只有它的结果写入缓存。
-  gates[2].resolve('5\t0\ta.txt\n'); gates[3].resolve('5\t0\ta.txt\n')
-  await second; await tick()
-  result = await service.status(f.path, { auto: false })
+  assert.equal(gates.length, 2, '未启动第二批查询，复用在途查询')
+  // 完成唯一一批查询，两个调用都拿到结果。
+  gates[0]('5\t0\ta.txt\n'); gates[1]('5\t0\ta.txt\n')
+  await Promise.all([first, second]); await tick()
+  const result = await service.status(f.path, { auto: false })
   assert.equal(result.repositories[0].insertions, 10)
+  assert.equal(diffCalls, 2, '总共只跑了两条 numstat')
+  await service.dispose()
+})
+
+test('对话结束触发在首次打开查询在途时补查，最终值不被旧快照覆盖', async t => {
+  let diffCalls = 0
+  const gates = []
+  const f = fake(t)
+  const service = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
+    if (args[0] === 'diff') {
+      diffCalls += 1
+      return new Promise(resolve => gates.push(resolve))
+    }
+    return f.runGit(cwd, args)
+  } })
+  // 首次打开查询在途（baseline）。
+  const baseline = service.refreshChanges(f.path)
+  await tick()
+  assert.equal(gates.length, 2)
+  // 对话结束触发（final）：复用在途查询，但登记待补查。
+  const finalFirst = service.refreshChanges(f.path, { final: true })
+  await tick()
+  assert.equal(gates.length, 2, '不并存第二个查询')
+  // baseline 完成（旧值）。
+  gates[0]('1\t0\ta.txt\n'); gates[1]('1\t0\ta.txt\n')
+  await baseline; await finalFirst; await tick()
+  // 待补查的 final 已启动并完成（新值）。
+  for (let i = 0; i < 100 && gates.length < 4; i += 1) { await tick() }
+  assert.ok(gates.length >= 4, 'final 补查已启动')
+  gates[2]('5\t0\ta.txt\n'); gates[3]('5\t0\ta.txt\n')
+  await tick()
+  const result = await service.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, 10, '最终值为对话结束时的改动')
+  assert.equal(diffCalls, 4, '共两次查询，各两条 numstat')
+  await service.dispose()
+})
+
+test('不同工作区包含同一仓库时共享在途查询，不重复 diff', async t => {
+  let diffCalls = 0
+  const gates = []
+  const sharedRepo = resolve(tmpdir(), 'dsh-shared-repo')
+  const f = fake(t)
+  const runGit = async (cwd, args) => {
+    // 两个不同 cwd 都归属同一个仓库根。
+    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return sharedRepo
+    if (args[0] === 'diff') { diffCalls += 1; return new Promise(r => gates.push(r)) }
+    return f.runGit(cwd, args)
+  }
+  const service = createUpstreamService({ now: f.now, random: () => 0.5, runGit })
+  const first = service.refreshChanges(resolve(tmpdir(), 'cwd-a'))
+  await tick()
+  assert.equal(gates.length, 2)
+  const second = service.refreshChanges(resolve(tmpdir(), 'cwd-b'))
+  await tick()
+  assert.equal(gates.length, 2, '同一仓库不重复查询')
+  gates[0]('3\t0\ta.txt\n'); gates[1]('3\t0\ta.txt\n')
+  await Promise.all([first, second]); await tick()
+  assert.equal(diffCalls, 2)
   await service.dispose()
 })
 

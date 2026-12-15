@@ -102,7 +102,7 @@ test('首次打开事件补位缓存，远程会话跳过', () => {
       get: () => '/project',
       host: session => session.id === 'remote' ? { id: 'ssh' } : undefined,
     },
-  }, { refreshChangesIfEmpty: async cwd => { calls.push(cwd) } })
+  }, { refreshOnOpen: async cwd => { calls.push(cwd) } })
   listener({ sessionId: 'local' })
   assert.deepEqual(calls, ['/project'])
   listener({ sessionId: 'remote' })
