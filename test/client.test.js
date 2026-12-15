@@ -223,6 +223,35 @@ test('会话顶部与输入框上方位置同样按状态着色', () => {
   f.dispose()
 })
 
+test('改动数据刷新后显示 (+x,-y)，严格口径下才显示 ✓', () => {
+  const base = { name: 'app', path: '/app', branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0 }
+  // 数据未刷新：不显示 (+x,-y) 也不显示 ✓。
+  let f = harness({ result: { value: { repositories: [{ ...base }], truncated: false } } })
+  let trigger = f.render(state).props.children[0]
+  assert.equal(textOf(trigger.props.children[0]), 'app: main')
+  f.dispose()
+  // 已刷新且有改动：显示 (+16,-2)，不显示 ✓。
+  f = harness({ result: { value: { repositories: [{ ...base, insertions: 16, deletions: 2, changesAt: 1000 }], truncated: false } } })
+  trigger = f.render(state).props.children[0]
+  assert.equal(textOf(trigger.props.children[0]), 'app: main (+16,-2)')
+  f.dispose()
+  // 已刷新、无改动、↑↓=0、有 upstream：显示 ✓。
+  f = harness({ result: { value: { repositories: [{ ...base, insertions: 0, deletions: 0, changesAt: 1000 }], truncated: false } } })
+  trigger = f.render(state).props.children[0]
+  assert.equal(textOf(trigger.props.children[0]), 'app: main ✓')
+  f.dispose()
+  // 无 upstream：即使无改动也不显示 ✓。
+  f = harness({ result: { value: { repositories: [{ ...base, upstream: null, insertions: 0, deletions: 0, changesAt: 1000 }], truncated: false } } })
+  trigger = f.render(state).props.children[0]
+  assert.equal(textOf(trigger.props.children[0]), 'app: main')
+  f.dispose()
+  // 数据未刷新（changesAt 缺失）但 insertions=0：不显示 ✓。
+  f = harness({ result: { value: { repositories: [{ ...base, insertions: 0, deletions: 0 }], truncated: false } } })
+  trigger = f.render(state).props.children[0]
+  assert.equal(textOf(trigger.props.children[0]), 'app: main')
+  f.dispose()
+})
+
 test('无主视图或多个主视图时不错误选择第一条会话', () => {
   const f = harness({ result: { error: true } })
   assert.equal(f.render({ byId: {} }), null)
