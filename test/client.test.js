@@ -230,7 +230,7 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
   assert.ok(elements(menu).some(node => node.props?.style?.textTransform === 'uppercase'))
   const items = elements(menu).filter(node => node.props?.role === 'menuitem')
   assert.equal(items.length, 2)
-  assert.equal(textOf(items[0]), 'frontendmain↑2')
+  assert.equal(textOf(items[0]), 'frontendmain ↑2')
   assert.equal(textOf(items[1]), 'backenddevelop')
   assert.ok(elements(items[0]).some(node => node.props?.style?.width === '7px'), '有状态圆点')
   // apply 层注册的 document 监听：点击锚点内不关闭，点击外部关闭，Escape 关闭。
@@ -291,17 +291,18 @@ test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不�
   assert.ok(extra.props.style.background)
   assert.ok(extra.props.style.border)
   assert.ok(extra.props.style.borderRadius)
-  // 展开后是结构化面板：领先/落后用带底色的徽章，错误用错误色徽章。
+  // 展开后是结构化面板：状态与状态栏一致用纯文字彩色，不带背景色。
   trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
   const menu = f.render(state).props.children[1]
-  const badgeNodes = elements(menu).filter(node => node.props?.style?.border && node.props?.style?.borderRadius === '5px')
-  const badgeColors = badgeNodes.map(node => node.props.style.color)
-  assert.ok(badgeColors.some(c => c.startsWith('var(--dsw-alias-state-success-primary')), '领先徽章用成功色')
-  assert.ok(badgeColors.some(c => c.startsWith('var(--dsw-alias-state-warn-primary')), '落后徽章用警告色')
-  const errorColors = elements(menu)
-    .filter(node => node.type === 'span' && node.props?.style?.color?.startsWith('var(--dsw-alias-state-error-primary'))
-    .map(node => node.props.style.color)
-  assert.ok(errorColors.length > 0, '错误仓库用错误色徽章')
+  const stateColored = elements(menu)
+    .filter(node => node.type === 'span' && /^var\(--dsw-alias-state-/.test(node.props?.style?.color ?? ''))
+  const stateColors = stateColored.map(node => node.props.style.color)
+  assert.ok(stateColors.some(c => c.startsWith('var(--dsw-alias-state-success-primary')), '领先用成功色')
+  assert.ok(stateColors.some(c => c.startsWith('var(--dsw-alias-state-warn-primary')), '落后用警告色')
+  assert.ok(stateColors.some(c => c.startsWith('var(--dsw-alias-state-error-primary')), '错误用错误色')
+  for (const node of stateColored) {
+    assert.equal(node.props.style.background, undefined, '下拉状态不使用背景色')
+  }
   f.dispose()
 })
 
@@ -319,6 +320,35 @@ test('领先用 success-primary 绿、增加用 success-secondary 绿，两种�
   assert.match(add.props.style.color, /^var\(--dsw-alias-state-success-secondary/)
   assert.notEqual(ahead.props.style.color, add.props.style.color)
   assert.match(del.props.style.color, /^var\(--dsw-alias-state-error-primary/)
+  f.dispose()
+})
+
+test('下拉菜单用括号显示 (+x,-y) 且状态文字不带背景色', () => {
+  const f = harness({ result: { value: { repositories: [
+    { name: 'app', path: '/app', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1,
+      insertions: 16, deletions: 2, changesAt: 1000 },
+    { name: 'web', path: '/web', branch: 'dev', upstream: null, ahead: null, behind: null },
+  ], truncated: false } } })
+  const trigger = f.render(state).props.children[0]
+  trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
+  const menu = f.render(state).props.children[1]
+  const coloredSpans = elements(menu).filter(node => node.type === 'span' && node.props?.style?.color)
+  assert.ok(coloredSpans.some(node => textOf([node]) === ' (+16,-2)'), '改动合并成一个括号段')
+  const addNode = elements(menu).find(node => node.props?.key === 'add')
+  const delNode = elements(menu).find(node => node.props?.key === 'del')
+  assert.match(addNode.props.style.color, /^var\(--dsw-alias-state-success-secondary/, '+ 号用增加绿')
+  assert.match(delNode.props.style.color, /^var\(--dsw-alias-state-error-primary/, '- 号用删除红')
+  assert.equal(textOf([addNode]), '+16')
+  assert.equal(textOf([delNode]), '-2')
+  const stateSpans = coloredSpans.filter(node => /^var\(--dsw-alias-state-/.test(node.props.style.color))
+  for (const node of stateSpans) {
+    assert.equal(node.props.style.background, undefined, '状态样式无背景')
+    assert.equal(node.props.style.border, undefined, '状态样式无边框')
+  }
+  // 箭头使用更大字号/字重
+  const ahead = stateSpans.find(node => node.props?.key === 'ahead')
+  assert.ok(Number(ahead.props.style.fontWeight) >= 800)
+  assert.ok(parseFloat(ahead.props.style.fontSize) >= 13)
   f.dispose()
 })
 
