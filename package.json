@@ -1,6 +1,6 @@
 {
   "name": "dsh-git-statusline",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "DSH 多项目 Git 分支与领先/落后状态栏",
   "type": "module",
   "main": "lib/index.js",
