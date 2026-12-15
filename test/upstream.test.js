@@ -292,9 +292,45 @@ test('改动统计只在 refreshChanges 后进入 status，失败不写缓存', 
     if (args[0] === 'diff') throw new Error('diff failed')
     return f.runGit(cwd, args)
   }, now: f.now, random: () => 0.5 })
-  assert.equal(await failService.refreshChanges(f.path), true)
+  assert.equal(await failService.refreshChanges(f.path), false, '全部仓库查询失败时返回 false')
   const fresh = await failService.status(f.path, { auto: false })
   assert.equal(fresh.repositories[0].insertions, null)
+  await failService.dispose()
+})
+
+test('首次打开事件补位缓存，重复事件去重，失败后冷却不反复重试', async t => {
+  let diffCalls = 0
+  const f = fake(t, { numstat: '2\t0\ta.txt\n' })
+  const service = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
+    if (args[0] === 'diff') { diffCalls += 1; return '2\t0\ta.txt\n' }
+    return f.runGit(cwd, args)
+  } })
+  // 首次打开：refreshChangesIfEmpty 触发一次查询（两条 numstat）。
+  service.refreshChangesIfEmpty(f.path)
+  for (let i = 0; i < 100; i += 1) { await tick(); if (diffCalls >= 2) break }
+  assert.equal(diffCalls, 2, '两条 numstat 各一次')
+  let result = await service.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, 4)
+  // 缓存存在后，重复的首次打开事件不再触发查询。
+  service.refreshChangesIfEmpty(f.path)
+  await service.status(f.path, { auto: false })
+  assert.equal(diffCalls, 2)
+  await service.dispose()
+
+  // 失败场景：diff 抛错，首次补位失败，冷却期内重复事件不再重试。
+  let failCalls = 0
+  const failService = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
+    if (args[0] === 'diff') { failCalls += 1; throw new Error('diff failed') }
+    return f.runGit(cwd, args)
+  } })
+  failService.refreshChangesIfEmpty(f.path)
+  for (let i = 0; i < 100; i += 1) { await tick() }
+  assert.equal(failCalls, 2, '失败补位只跑两条 numstat 一次')
+  failService.refreshChangesIfEmpty(f.path)
+  await tick()
+  assert.equal(failCalls, 2, '冷却期内不重复')
+  result = await failService.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, null)
   await failService.dispose()
 })
 

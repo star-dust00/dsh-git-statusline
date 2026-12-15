@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { createStatusHandler, createApiHandler, apply, inject } from '../lib/index.js'
+import { createStatusHandler, createApiHandler, apply, inject, attachSessionStatusListener, attachSessionAddedListener } from '../lib/index.js'
 
 function fixture({ peer = { principal: { kind: 'owner' } }, method = 'POST', body = '{"sessionId":"session-test"}', contentType = 'application/json', exists = true, remote = false, fails = false } = {}) {
   let queried
@@ -86,9 +86,59 @@ test('Host 全部路由声明认证，卸载清理全部注册、事件与后台
   ])
   assert.deepEqual(inject, ['webServer', 'sessions', 'workingDirectory'])
   assert.ok(listeners.has('api-session/status'), '监听会话运行状态事件')
+  assert.ok(listeners.has('api-session/added'), '监听会话首次打开事件')
   await cleanup()
   assert.equal(disposed, 5)
   assert.equal(eventOff, true, '卸载时注销事件监听')
+})
+
+test('首次打开事件补位缓存，远程会话跳过', () => {
+  const calls = []
+  let listener
+  const off = attachSessionAddedListener({
+    on(name, fn) { listener = fn; return () => {} },
+    sessions: { get: id => ({ id }) },
+    workingDirectory: {
+      get: () => '/project',
+      host: session => session.id === 'remote' ? { id: 'ssh' } : undefined,
+    },
+  }, { refreshChangesIfEmpty: async cwd => { calls.push(cwd) } })
+  listener({ sessionId: 'local' })
+  assert.deepEqual(calls, ['/project'])
+  listener({ sessionId: 'remote' })
+  assert.deepEqual(calls, ['/project'], '远程会话不补位')
+  off()
+})
+
+test('只在对话结束时刷新改动，开始/非活动/远程会话都不查', () => {
+  const calls = []
+  let listener
+  const service = { refreshChanges: async cwd => { calls.push(cwd) } }
+  const off = attachSessionStatusListener({
+    on(name, fn) { listener = fn; return () => {} },
+    sessions: { get: id => id === 'active' ? { id } : undefined },
+    workingDirectory: { get: () => '/project', host: () => undefined },
+  }, service)
+  assert.ok(listener)
+  listener('active', true) // 对话开始：不查
+  assert.deepEqual(calls, [])
+  listener('inactive', false) // 非活动：不查
+  assert.deepEqual(calls, [])
+  listener('active', false) // 对话结束：查一次
+  assert.deepEqual(calls, ['/project'])
+  off()
+})
+
+test('远程执行主机的会话不触发本地改动查询', () => {
+  const calls = []
+  let listener
+  attachSessionStatusListener({
+    on(name, fn) { listener = fn; return () => {} },
+    sessions: { get: id => ({ id }) },
+    workingDirectory: { get: () => '/local', host: () => ({ id: 'ssh' }) },
+  }, { refreshChanges: async cwd => { calls.push(cwd) } })
+  listener('any', false)
+  assert.deepEqual(calls, [])
 })
 
 function apiFixture(action, body = { sessionId: 'session-test' }, peer = { principal: { kind: 'owner' } }) {
