@@ -252,6 +252,18 @@ test('改动数据刷新后显示 (+x,-y)，严格口径下才显示 ✓', () =>
   f.dispose()
 })
 
+test('悬停提示包含改动明细与统计时间', () => {
+  const f = harness({ result: { value: { repositories: [
+    { name: 'app', path: '/app', branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0,
+      insertions: 16, deletions: 2, changesAt: 1700000000000 },
+  ], truncated: false } } })
+  const title = f.render(state).props.children[0].props.title
+  assert.ok(title.includes('app: main (+16,-2)'), '首行含摘要')
+  assert.ok(title.includes('changes: +16,-2'), '含改动明细')
+  assert.ok(title.includes('changesAt'), '含统计时间')
+  f.dispose()
+})
+
 test('无主视图或多个主视图时不错误选择第一条会话', () => {
   const f = harness({ result: { error: true } })
   assert.equal(f.render({ byId: {} }), null)
