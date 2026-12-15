@@ -18,7 +18,10 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
     useState: (initial) => {
       const index = stateIndex++
       if (!(index in stateValues)) stateValues[index] = initial
-      return [stateValues[index], value => { stateValues[index] = value; changes.push(value) }]
+      return [stateValues[index], value => {
+        const next = typeof value === 'function' ? value(stateValues[index]) : value
+        stateValues[index] = next; changes.push(next)
+      }]
     },
     useRef: () => runtime,
     useEffect(fn, deps) { fn.deps = deps; effects.push(fn) },
@@ -72,6 +75,97 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
 }
 const state = { byId: { current: { id: 'current', cwd: '/project', retainedBy: { mainView: 1 } } } }
 const POSITION_COUNT = 5
+// 定位 inspection effect：其 deps 为 [sessionId, cwd, kind]，不受新增轮换 effect 干扰。
+function inspectionEffect(effects, offset = 0) {
+  const matches = effects.filter(e => Array.isArray(e.deps) && e.deps.length === 3
+    && (e.deps[2] === 'status' || e.deps[2] === 'diagnostics'))
+  assert.ok(matches.length > offset)
+  return matches[offset]
+}
+
+test('多仓库自动轮换：定时切换、展开暂停、单仓库不轮换、配置边界', () => {
+  const repos = [
+    { name: 'frontend', path: '/frontend', branch: 'main' },
+    { name: 'backend', path: '/backend', branch: 'develop' },
+  ]
+  const f = harness({ config: '{"position":"sidebar","rotate":true,"rotateSec":5}', result: { value: { repositories: repos, truncated: false } } })
+  // 初始显示第一个仓库。
+  let row = f.render(state)
+  const currentName = tree => textOf(elements(tree).find(n => n.props?.key === 'name')?.props.children)
+  assert.equal(currentName(row.props.children[0]), 'frontend: ')
+  // 5 秒定时器已注册（除 inspection 的 5s 轮询外，多一个轮换定时器）。
+  const rotateEffect = f.effects.find(e => Array.isArray(e.deps) && e.deps.length === 4 && e.deps[0] === true)
+  assert.ok(rotateEffect, '轮换 effect 已注册')
+  const initialTimers = f.timers.size
+  const stopRotate = rotateEffect() // 手动执行 effect：注册一个轮换定时器
+  assert.equal(f.timers.size, initialTimers + 1, '执行时注册轮换定时器')
+  stopRotate() // 清理
+  assert.equal(f.timers.size, initialTimers, '清理时移除轮换定时器')
+  f.dispose()
+
+  // 单仓库：轮换 effect 的仓库数为 1，effect 内部早返回不注册定时器。
+  const single = harness({ config: '{"position":"sidebar","rotate":true,"rotateSec":5}', result: { value: { repositories: [repos[0]], truncated: false } } })
+  single.render(state)
+  const singleRotate = single.effects.find(e => Array.isArray(e.deps) && e.deps.length === 4 && e.deps[0] === true)
+  assert.ok(singleRotate && singleRotate.deps[2] === 1, '单仓库仓库数为 1')
+  const before = single.timers.size
+  assert.equal(singleRotate(), undefined, '单仓库不注册定时器')
+  assert.equal(single.timers.size, before)
+  single.dispose()
+
+  // 关闭轮换：effect 内部早返回不注册定时器。
+  const off = harness({ config: '{"position":"sidebar","rotate":false,"rotateSec":5}', result: { value: { repositories: repos, truncated: false } } })
+  off.render(state)
+  const offRotate = off.effects.find(e => Array.isArray(e.deps) && e.deps.length === 4 && e.deps[0] === false)
+  assert.ok(offRotate, '关闭轮换的 effect 存在')
+  const offBefore = off.timers.size
+  assert.equal(offRotate(), undefined, '关闭时不注册定时器')
+  assert.equal(off.timers.size, offBefore)
+  off.dispose()
+})
+
+test('轮换定时器到点切换显示下一个仓库并循环', () => {
+  const repos = [
+    { name: 'frontend', path: '/frontend', branch: 'main' },
+    { name: 'backend', path: '/backend', branch: 'develop' },
+    { name: 'tools', path: '/tools', branch: 'next' },
+  ]
+  const f = harness({ config: '{"position":"sidebar","rotate":true,"rotateSec":5}', result: { value: { repositories: repos, truncated: false } } })
+  f.render(state)
+  const rotateEffect = f.effects.find(e => Array.isArray(e.deps) && e.deps.length === 4 && e.deps[0] === true)
+  const stop = rotateEffect()
+  // 找到轮换定时器（最后注册的那个）。
+  const tickRotate = [...f.timers.values()].at(-1)
+  const currentName = tree => textOf(elements(tree).find(n => n.props?.key === 'name')?.props.children)
+  // 执行一次回调 -> 切到 backend。
+  tickRotate()
+  let row = f.render(state)
+  assert.equal(currentName(row.props.children[0]), 'backend: ')
+  // 再两次 -> tools -> 回到 frontend（循环）。
+  tickRotate(); row = f.render(state)
+  assert.equal(currentName(row.props.children[0]), 'tools: ')
+  tickRotate(); row = f.render(state)
+  assert.equal(currentName(row.props.children[0]), 'frontend: ')
+  stop(); f.dispose()
+})
+
+test('轮换配置边界：非法值钳制到 2-60 秒', () => {
+  const cases = [
+    ['{"position":"sidebar","rotate":true,"rotateSec":0}', 2],
+    ['{"position":"sidebar","rotate":true,"rotateSec":999}', 60],
+    ['{"position":"sidebar","rotate":true,"rotateSec":"abc"}', 5],
+    ['{"position":"sidebar","rotate":true,"rotateSec":-10}', 2],
+    ['{"position":"sidebar","rotate":true}', 5],
+  ]
+  for (const [config, expected] of cases) {
+    const f = harness({ config })
+    const settings = f.registrations.get('settings.section')({ close() {} })
+    const numberInput = elements(settings).find(n => n.props?.type === 'number')
+    assert.ok(numberInput, `配置 ${config} 应渲染间隔输入`)
+    assert.equal(numberInput.props.value, expected, `配置 ${config} 应钳制到 ${expected}`)
+    f.dispose()
+  }
+})
 
 test('根目录Git不可用仍显示简洁错误而不是空隐藏', () => {
   const f = harness({ result: { value: { repositories: [], truncated: false, unavailable: true } } })
@@ -317,7 +411,7 @@ test('位置切换清理旧插槽，保留配置键', () => {
   select.props.onChange({ target: { value: 'header' } })
   assert.equal(f.registrations.has('sidebar.footer.action'), false)
   assert.ok(f.registrations.has('conversation.session.header.actions'))
-  assert.equal(f.stored(), '{"position":"header"}')
+  assert.equal(f.stored(), '{"position":"header","rotate":true,"rotateSec":5}')
   f.dispose()
 })
 
@@ -325,10 +419,10 @@ test('同会话目录投影变化中止旧查询，迟到结果不能覆盖新�
   const requests = []
   const f = harness({ fetchImpl: (_url, options) => new Promise(resolve => requests.push({ options, resolve })) })
   f.render(state)
-  const oldEffect = f.effects[0]
+  const oldEffect = inspectionEffect(f.effects, 0)
   const stopOld = oldEffect()
   f.render({ ...state, projectionsBySession: { current: { values: { workingDirectory: '/new-project' } } } })
-  const newEffect = f.effects[1]
+  const newEffect = inspectionEffect(f.effects, 1)
   assert.equal(oldEffect.deps[1], '/project')
   assert.equal(newEffect.deps[1], '/new-project')
   // 模拟 React 对依赖变化的 effect 清理/重建顺序。
@@ -349,11 +443,11 @@ test('会话切换立即使用新 sessionId，旧请求被中止', () => {
   const requests = []
   const f = harness({ fetchImpl: (_url, options) => { requests.push(options); return new Promise(() => {}) } })
   f.render(state)
-  const stopOld = f.effects[0]()
+  const stopOld = inspectionEffect(f.effects, 0)()
   f.render({ byId: { next: { id: 'next', cwd: '/next', retainedBy: { mainView: 1 } } } })
-  assert.equal(f.effects[1].deps[0], 'next')
+  assert.equal(inspectionEffect(f.effects, 1).deps[0], 'next')
   stopOld()
-  const stopNext = f.effects[1]()
+  const stopNext = inspectionEffect(f.effects, 1)()
   assert.equal(requests[0].signal.aborted, true)
   assert.equal(requests[1].body, '{"sessionId":"next"}')
   stopNext(); f.dispose()
