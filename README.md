@@ -116,7 +116,7 @@ dsh plugin --profile desktop add <仓库本地路径>
 或从此仓库发布的 tag 安装：
 
 ```powershell
-dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.4.1
+dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.4.2
 ```
 
 > 推荐用 tag 安装已发布版本；本地检出安装适用于开发调试。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
