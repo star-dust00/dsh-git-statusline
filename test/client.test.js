@@ -522,6 +522,21 @@ test('状态栏标识未知上游与刷新失败，悬停注明旧计数及重�
   f.dispose()
 })
 
+test('无 upstream 的仓库悬停只显示本地统计说明，不出现协议/凭据/刷新占位', () => {
+  const f = harness({ result: { value: { repositories: [{ name: 'local', path: '/local',
+    branch: 'main', upstream: null, ahead: null, behind: null,
+    insertions: 16, deletions: 2, changesAt: 1700000000000,
+    refresh: { state: 'unconfigured', protocol: null, credentialMode: 'system',
+      lastSuccess: null, nextAttempt: null } }], truncated: false } } })
+  const title = f.render(state).props.children[0].props.title
+  assert.ok(title.includes('noUpstreamNote'), '无 upstream 给出合并说明')
+  assert.ok(title.includes('changes:'), '仍显示本地改动统计')
+  assert.equal(title.includes('protocol:'), false, '不显示协议占位')
+  assert.equal(title.includes('credentials:'), false, '不显示凭据方式占位')
+  assert.equal(title.includes('unconfigured'), false, '不显示刷新状态占位')
+  f.dispose()
+})
+
 test('Settings 无唯一当前会话显示说明且不请求', () => {
   const f = harness()
   const tree = f.render({ byId: {} }, 'settings.section')
