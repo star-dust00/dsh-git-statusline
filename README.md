@@ -101,10 +101,10 @@ HTTP 许可也只存在 Host 内存，重启/卸载后需重新确认。浏览�
 
 源码是已经可运行的 JavaScript，不需要 `pnpm install` 或构建。
 
-从本地检出安装到 Desktop profile：
+从本地检出安装到 Desktop profile（把 `<仓库本地路径>` 换成你克隆此仓库的实际目录）：
 
 ```powershell
-dsh plugin --profile desktop add E:\Work_Dev\dsh-git-statusline
+dsh plugin --profile desktop add <仓库本地路径>
 ```
 
 或从此仓库发布的 tag 安装：
@@ -113,7 +113,7 @@ dsh plugin --profile desktop add E:\Work_Dev\dsh-git-statusline
 dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.3.9
 ```
 
-> tag 命令需等待维护者实际发布 `v0.3.9`；本地开发分支本身不是已发布版本。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
+> 推荐用 tag 安装已发布版本；本地检出安装适用于开发调试。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
 
 ## 测试
 
