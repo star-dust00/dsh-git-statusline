@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createProjectBranchesReader, getProjectBranches, GitQueryError } from '../lib/git.js'
+import { createProjectBranchesReader, getProjectBranches, GitQueryError, parseNumstat, createChangeReader } from '../lib/git.js'
 
 const exec = promisify(execFile)
 const prefix = 'dsh-branches-test-'
@@ -225,4 +225,31 @@ test('system errors while reading branches or tracking refs reject instead of be
     } })
     await assert.rejects(read(repo), (actual) => actual === error)
   }
+})
+
+test('parseNumstat 累加数字列并跳过二进制与异常行', () => {
+  assert.deepEqual(parseNumstat('10\t2\ta.txt\n-\t-\timg.png\n3\t0\tb.txt\nmalformed\n'), { insertions: 13, deletions: 2 })
+  assert.deepEqual(parseNumstat(''), { insertions: 0, deletions: 0 })
+})
+
+test('createChangeReader 统计已暂存与未暂存改动，不依赖提交', async (t) => {
+  const repo = await repository(await fixture(t), true)
+  await writeFile(join(repo, 'work.txt'), 'line1\nline2\nline3\n')
+  await git(repo, ['add', 'work.txt'])
+  await writeFile(join(repo, 'staged.txt'), 'a\nb\n')
+  await git(repo, ['add', 'staged.txt'])
+  await git(repo, ['commit', '-qm', 'two files'])
+  // 未暂存：work.txt 由 3 行变 2 行（+1/-2）；已暂存：new.txt 新增 2 行（+2/-0）。
+  const fs = await import('node:fs/promises')
+  await fs.writeFile(join(repo, 'work.txt'), 'line1\nchanged\n')
+  await fs.writeFile(join(repo, 'new.txt'), 'x\ny\n')
+  await git(repo, ['add', 'new.txt'])
+  const counts = await createChangeReader()(repo)
+  assert.equal(counts.insertions, 3)
+  assert.equal(counts.deletions, 2)
+})
+
+test('createChangeReader 干净仓库返回零改动', async (t) => {
+  const repo = await repository(await fixture(t), true)
+  assert.deepEqual(await createChangeReader()(repo), { insertions: 0, deletions: 0 })
 })

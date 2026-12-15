@@ -40,6 +40,7 @@ function fake(t, options = {}) {
       return 'origin/main'
     }
     if (args[0] === 'rev-list') return state.counts
+    if (args[0] === 'diff') return state.numstat || ''
     throw new Error(`Unexpected Git args: ${JSON.stringify(args)}`)
   }
   let clock = 1_000_000
@@ -271,6 +272,30 @@ test('errors are redacted, truncated, limited to five in memory and clearable', 
   }
   f.service.clearErrors()
   assert.deepEqual((await f.service.status(f.path, { auto: false })).errors, [])
+})
+
+test('改动统计只在 refreshChanges 后进入 status，失败不写缓存', async t => {
+  const f = fake(t, { numstat: '4\t1\ta.txt\n' })
+  // 未刷新前不带改动数据。
+  let result = await f.service.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, null)
+  assert.equal(result.repositories[0].deletions, null)
+  assert.equal(result.repositories[0].changesAt, null)
+  // 事件触发刷新后带上统计（两条 diff 均返回同一 numstat -> 8/2）。
+  assert.equal(await f.service.refreshChanges(f.path), true)
+  result = await f.service.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, 8)
+  assert.equal(result.repositories[0].deletions, 2)
+  assert.equal(typeof result.repositories[0].changesAt, 'number')
+  // 改动查询失败不写缓存：新服务实例，发现正常但 diff 抛错。
+  const failService = createUpstreamService({ runGit: async (cwd, args) => {
+    if (args[0] === 'diff') throw new Error('diff failed')
+    return f.runGit(cwd, args)
+  }, now: f.now, random: () => 0.5 })
+  assert.equal(await failService.refreshChanges(f.path), true)
+  const fresh = await failService.status(f.path, { auto: false })
+  assert.equal(fresh.repositories[0].insertions, null)
+  await failService.dispose()
 })
 
 test('HTTP confirmation receives the exact origin port and repository path', async t => {

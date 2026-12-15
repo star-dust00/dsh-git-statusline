@@ -63,12 +63,20 @@ test('读取失败报告原因类别而不泄露底层路径', async () => {
   assert.equal(f.res.body.error, 'Git branches unavailable')
 })
 
-test('Host 全部路由声明认证，卸载清理全部注册与后台服务', async () => {
+test('Host 全部路由声明认证，卸载清理全部注册、事件与后台服务', async () => {
   const routes = []
-  let disposed = 0, cleanup
+  const listeners = new Map()
+  let disposed = 0, cleanup, eventOff = false
   apply({
     effect(fn) { cleanup = fn() },
     webServer: { register(value) { routes.push(value); return () => { disposed++ } } },
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, [])
+      listeners.get(name).push(fn)
+      return () => { eventOff = true }
+    },
+    sessions: { get() { return undefined } },
+    workingDirectory: { get() { return '/x' }, host() { return undefined } },
   })
   assert.equal(routes.length, 5)
   assert.ok(routes.every(route => route.auth === 'required'))
@@ -77,7 +85,10 @@ test('Host 全部路由声明认证，卸载清理全部注册与后台服务', 
     '/git-statusline/http-permission', '/git-statusline/clear-errors',
   ])
   assert.deepEqual(inject, ['webServer', 'sessions', 'workingDirectory'])
-  await cleanup(); assert.equal(disposed, 5)
+  assert.ok(listeners.has('api-session/status'), '监听会话运行状态事件')
+  await cleanup()
+  assert.equal(disposed, 5)
+  assert.equal(eventOff, true, '卸载时注销事件监听')
 })
 
 function apiFixture(action, body = { sessionId: 'session-test' }, peer = { principal: { kind: 'owner' } }) {
