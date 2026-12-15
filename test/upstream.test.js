@@ -334,6 +334,38 @@ test('首次打开事件补位缓存，重复事件去重，失败后冷却不�
   await failService.dispose()
 })
 
+test('多会话快速切换只接受最后一次改动查询结果', async t => {
+  let diffCalls = 0
+  const gates = []
+  const f = fake(t)
+  const service = createUpstreamService({ now: f.now, random: () => 0.5, runGit: async (cwd, args) => {
+    if (args[0] === 'diff') {
+      const index = ++diffCalls
+      return new Promise(resolve => gates.push({ index, resolve }))
+    }
+    return f.runGit(cwd, args)
+  } })
+  // 会话 A 触发首次查询（两条 diff 挂起）。
+  const first = service.refreshChanges(f.path)
+  await tick()
+  assert.equal(gates.length, 2)
+  // 会话 B（同工作区另一会话）在 A 完成前再次触发：代次加一，启动第二批 diff。
+  const second = service.refreshChanges(f.path)
+  await tick()
+  assert.equal(gates.length, 4)
+  // 先完成旧批次（代次落后，结果必须被丢弃）。
+  gates[0].resolve('1\t0\ta.txt\n'); gates[1].resolve('1\t0\ta.txt\n')
+  await first; await tick()
+  let result = await service.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, null, '旧批次结果被丢弃')
+  // 完成新批次：只有它的结果写入缓存。
+  gates[2].resolve('5\t0\ta.txt\n'); gates[3].resolve('5\t0\ta.txt\n')
+  await second; await tick()
+  result = await service.status(f.path, { auto: false })
+  assert.equal(result.repositories[0].insertions, 10)
+  await service.dispose()
+})
+
 test('HTTP confirmation receives the exact origin port and repository path', async t => {
   const f = fake(t, { url: 'http://internal.test:8080/team/backend.git' })
   const result = await f.service.status(f.path, { auto: false })
