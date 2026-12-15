@@ -222,8 +222,8 @@ test('各项目分支与领先落后在底部下拉中分别显示，无 upstrea
   const buttonNode = { id: 'trigger' }
   trigger.props.onClick({ currentTarget: anchor, stopPropagation() {} })
   const expanded = f.render(state)
-  assert.equal(expanded.props.children.length, 2)
-  const menu = expanded.props.children[1]
+  // 轮换开启时末尾还会挂一段动画样式节点，按 role 定位菜单而非固定索引。
+  const menu = elements(expanded).find(node => node.props?.role === 'menu')
   assert.ok(menu)
   assert.equal(menu.props.style.bottom, 'calc(100% + 8px)')
   // 面板有标题头 + 结构化仓库行（圆点/名称/分支chip/徽章）。
@@ -273,7 +273,9 @@ test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不�
   ], truncated: false } } })
   const row = f.render(state)
   const trigger = row.props.children[0]
-  const spans = elements(trigger).filter(node => node.type === 'span')
+  // 轮换开启时触发按钮内会多一层带 rot- 前缀key的动画span，只取状态色徽章的key。
+  const spans = elements(trigger).filter(node => node.type === 'span'
+    && ['branch', 'ahead', 'behind', 'extra'].includes(node.props.key))
   const byKey = Object.fromEntries(spans.map(span => [span.props.key, span.props.style?.color]))
   // 四类状态色互不相同，且都以宿主语义令牌开头（可带兜底色）。
   assert.match(byKey.branch, /^var\(--dsw-alias-label-primary/)
@@ -300,6 +302,23 @@ test('领先/落后/未知/错误/额外仓库使用不同宿主语义色且不�
     .filter(node => node.type === 'span' && node.props?.style?.color?.startsWith('var(--dsw-alias-state-error-primary'))
     .map(node => node.props.style.color)
   assert.ok(errorColors.length > 0, '错误仓库用错误色徽章')
+  f.dispose()
+})
+
+test('领先用 success-primary 绿、增加用 success-secondary 绿，两种绿有区分', () => {
+  const f = harness({ result: { value: { repositories: [
+    { name: 'app', path: '/app', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1,
+      insertions: 16, deletions: 2, changesAt: 1000 },
+  ], truncated: false } } })
+  const trigger = f.render(state).props.children[0]
+  const spans = elements(trigger).filter(node => node.type === 'span')
+  const ahead = spans.find(node => node.props?.key === 'ahead')
+  const add = spans.find(node => node.props?.key === 'add')
+  const del = spans.find(node => node.props?.key === 'del')
+  assert.match(ahead.props.style.color, /^var\(--dsw-alias-state-success-primary/)
+  assert.match(add.props.style.color, /^var\(--dsw-alias-state-success-secondary/)
+  assert.notEqual(ahead.props.style.color, add.props.style.color)
+  assert.match(del.props.style.color, /^var\(--dsw-alias-state-error-primary/)
   f.dispose()
 })
 
@@ -404,11 +423,20 @@ test('设置页下拉选项显式设置宿主主题色，修复深色模式看�
   f.dispose()
 })
 
-test('位置切换清理旧插槽，保留配置键', () => {
+test('位置切换需点击完成后才写入配置并清理旧插槽', () => {
   const f = harness()
-  const settings = f.registrations.get('settings.section')({ close() {} })
+  let closed = false
+  const props = { close: () => { closed = true } }
+  let settings = f.render(state, 'settings.section', props)
   const select = settings.props.children[1].props.children[2]
   select.props.onChange({ target: { value: 'header' } })
+  // 未点击完成前配置与插槽都不变。
+  assert.equal(f.stored(), null)
+  assert.ok(f.registrations.has('sidebar.footer.action'))
+  // 重新渲染拿到更新后的草稿与完成按钮。
+  settings = f.render(state, 'settings.section', props)
+  button(settings, 'done').props.onClick()
+  assert.equal(closed, true, '完成后调用 close 关闭设置页')
   assert.equal(f.registrations.has('sidebar.footer.action'), false)
   assert.ok(f.registrations.has('conversation.session.header.actions'))
   assert.equal(f.stored(), '{"position":"header","rotate":true,"rotateSec":5}')
