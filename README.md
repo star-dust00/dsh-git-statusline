@@ -110,10 +110,10 @@ dsh plugin --profile desktop add E:\Work_Dev\dsh-git-statusline
 或从此仓库发布的 tag 安装：
 
 ```powershell
-dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.3.8
+dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.3.9
 ```
 
-> tag 命令需等待维护者实际发布 `v0.3.8`；本地开发分支本身不是已发布版本。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
+> tag 命令需等待维护者实际发布 `v0.3.9`；本地开发分支本身不是已发布版本。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
 
 ## 测试
 
