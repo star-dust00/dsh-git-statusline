@@ -345,10 +345,41 @@ test('下拉菜单用括号显示 (+x,-y) 且状态文字不带背景色', () =>
     assert.equal(node.props.style.background, undefined, '状态样式无背景')
     assert.equal(node.props.style.border, undefined, '状态样式无边框')
   }
-  // 箭头使用更大字号/字重
+  // 下拉菜单箭头使用紧凑字号/字重，避免抢过仓库名
   const ahead = stateSpans.find(node => node.props?.key === 'ahead')
-  assert.ok(Number(ahead.props.style.fontWeight) >= 800)
-  assert.ok(parseFloat(ahead.props.style.fontSize) >= 13)
+  assert.equal(ahead.props.style.fontSize, '11px')
+  assert.equal(ahead.props.style.fontWeight, 700)
+  f.dispose()
+})
+
+test('下拉菜单加宽并把状态段包成不换行的紧凑整段，状态栏字号不变', () => {
+  const f = harness({ result: { value: { repositories: [
+    { name: 'very-long-repo-name-example', path: '/app', branch: 'feature/very-long-branch-name',
+      upstream: 'origin/feature/very-long-branch-name', ahead: 2, behind: 1,
+      insertions: 1234, deletions: 567, changesAt: 1000 },
+    { name: 'web', path: '/web', branch: 'dev', upstream: null, ahead: null, behind: null },
+  ], truncated: false } } })
+  const trigger = f.render(state).props.children[0]
+  const barAhead = elements(trigger.props.children[0]).find(node => node.props?.key === 'ahead')
+  assert.equal(barAhead.props.style.fontSize, '13px', '状态栏箭头保持原字号')
+  assert.equal(barAhead.props.style.fontWeight, 800, '状态栏箭头保持原字重')
+
+  trigger.props.onClick({ currentTarget: {}, stopPropagation() {} })
+  const menu = elements(f.render(state)).find(node => node.props?.role === 'menu')
+  assert.equal(menu.props.style.minWidth, '320px')
+  assert.equal(menu.props.style.maxWidth, '440px')
+  const item = elements(menu).find(node => node.props?.role === 'menuitem')
+  assert.equal(item.props.style.flexWrap, 'nowrap')
+  assert.equal(item.props.style.whiteSpace, 'nowrap')
+  const stats = elements(item).find(node => node.props?.key === 'stats')
+  assert.ok(stats, '状态段包成单个 flex 项')
+  assert.equal(stats.props.style.flexShrink, 0)
+  assert.equal(stats.props.style.whiteSpace, 'nowrap')
+  assert.equal(stats.props.style.marginLeft, 'auto')
+  for (const key of ['changes', 'add', 'del', 'ahead', 'behind']) {
+    const node = elements(stats).find(n => n.props?.key === key)
+    assert.equal(node.props.style.fontSize, '11px', `${key} 用紧凑字号`)
+  }
   f.dispose()
 })
 
