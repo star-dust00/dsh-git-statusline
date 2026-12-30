@@ -78,7 +78,7 @@ test('auto returns local counts before fetch and later compares HEAD with the de
   assert.ok(fetch.args.includes('--no-write-fetch-head'))
   assert.ok(fetch.args.includes('--no-tags'))
   assert.ok(fetch.args.includes('--no-recurse-submodules'))
-  assert.match(fetch.args.at(-1), /^\+refs\/heads\/main:refs\/dsh-git-statusline\/[a-f0-9]{64}$/)
+  assert.match(fetch.args.at(-1), /^\+refs\/heads\/main:refs\/dsh-git-statusline-plus\/[a-f0-9]{64}$/)
   assert.equal(fetch.context.env.GIT_TERMINAL_PROMPT, '0')
   assert.equal(fetch.context.timeoutMs, 30_000)
   assert.ok(fetch.args.includes('http.followRedirects=false'))

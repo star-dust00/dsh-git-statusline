@@ -1,14 +1,25 @@
 {
-  "name": "dsh-git-statusline",
-  "version": "0.4.6",
-  "description": "DSH 多项目 Git 分支与领先/落后状态栏",
+  "name": "dsh-git-statusline-plus",
+  "version": "0.5.0",
+  "description": "DSH 多仓库 Git 状态栏增强版：仓库轮换、事件统计与低频上游刷新",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/star-dust00/dsh-git-statusline.git"
+  },
+  "homepage": "https://github.com/star-dust00/dsh-git-statusline#readme",
+  "bugs": {
+    "url": "https://github.com/star-dust00/dsh-git-statusline/issues"
+  },
+  "keywords": ["dsh-plugin", "git", "statusline", "multi-repository"],
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./git": "./lib/git.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/icon.svg"
   },
   "dsh": {
     "bundle": {
@@ -19,7 +30,8 @@
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-locale"
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection"
       ],
       "platform": "web"
     }
@@ -27,17 +39,21 @@
   "files": [
     "lib/**",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "assets/**",
+    "locale/*.json",
+    "screenshots.json",
+    "docs/**"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    "dsh": ">=0.4.0-rc.2 <0.5.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis": "~4.3.0",
     "react": "^19.3.1"
   }
 }

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git statusline Plus",
+    "description": "Shows branches, tracked line changes and upstream counts for repositories beneath the active session directory. Open Settings → Git statusline Plus for placement, rotation and diagnostics. Uses low-frequency background fetch to private refs; no pull or push. HTTP requires an explicit per-target confirmation. Remote execution hosts are not supported."
+  }
+}

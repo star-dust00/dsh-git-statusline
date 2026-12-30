@@ -4,10 +4,14 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-function harness({ config = null, result = null, confirmImpl = () => false, fetchImpl = async () => ({ ok: true, json: async () => ({ ok: true, value: { repositories: [], truncated: false } }) }) } = {}) {
-  const registrations = new Map(), disposers = [], effects = [], changes = []
+const CONFIG_KEY = 'dsh-git-statusline-plus:config'
+const LEGACY_CONFIG_KEY = 'dsh-git-statusline:config'
+function harness({ config = null, legacyConfig = null, result = null, confirmImpl = () => false, rpcImpl = async () => ({ ok: true, value: { repositories: [], truncated: false } }) } = {}) {
+  const registrations = new Map(), disposers = [], effects = [], changes = [], slotOptions = [], localeCalls = [], effectTags = []
   const windowListeners = new Map(), documentListeners = new Map(), timers = new Map()
-  let module, serial = 0, fetchCalls = 0, stored = config
+  let module, moduleId, serial = 0, rpcCalls = 0
+  const storage = new Map([[CONFIG_KEY, config], [LEGACY_CONFIG_KEY, legacyConfig]])
+  const storageReads = [], storageWrites = []
   const runtime = { current: null }
   const stateValues = [result]
   let stateIndex = 0
@@ -27,8 +31,12 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
     useEffect(fn, deps) { fn.deps = deps; effects.push(fn) },
   }
   const win = {
-    __ModuleLoader__: { load: value => { module = value.factory(id => { assert.equal(id, 'react'); return React }) } },
-    localStorage: { getItem: () => stored, setItem: (_key, value) => { stored = value } },
+    __ModuleLoader__: { load: value => { moduleId = value.id; module = value.factory(id => { assert.equal(id, 'react'); return React }) } },
+    localStorage: {
+      getItem: key => { storageReads.push(key); return storage.get(key) ?? null },
+      setItem: (key, value) => { storageWrites.push({ key, value }); storage.set(key, value) },
+      removeItem: () => assert.fail('Configuration migration must not delete stored preferences'),
+    },
     confirm: confirmImpl,
     setInterval(fn) { const id = ++serial; timers.set(id, fn); return id },
     clearInterval: id => timers.delete(id),
@@ -49,14 +57,22 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
   }
   vm.runInNewContext(source, {
     window: win, AbortController, console,
-    fetch: (...args) => { fetchCalls++; return fetchImpl(...args) },
+    fetch: () => assert.fail('Client must use the connection RPC, never global fetch'),
   })
   const ctx = {
-    locale: { bind: () => key => key, register: () => () => {} },
-    effect(fn) { disposers.push(fn()) },
+    connection: { rpc: { call: (route, operation, data, signal) => {
+      assert.equal(route, '/git-statusline-plus')
+      assert.match(operation, /^git-statusline-plus\/(status|diagnostics|refresh|http-permission|clear-errors)$/)
+      assert.ok(signal instanceof AbortSignal)
+      rpcCalls++
+      return rpcImpl(operation, { data, signal })
+    } } },
+    locale: { bind: ns => { localeCalls.push(['bind', ns]); return key => key }, register: (...args) => { localeCalls.push(['register', ...args]); return () => {} } },
+    effect(fn, tag) { effectTags.push(tag); disposers.push(fn()) },
     slots: {
       inject(_key, fn) { const dispose = fn(); return dispose },
       register(options, component) {
+        slotOptions.push(options)
         registrations.set(options.name, component)
         return () => registrations.delete(options.name)
       },
@@ -70,7 +86,8 @@ function harness({ config = null, result = null, confirmImpl = () => false, fetc
     const element = entry({ useSessions: selector => selector(state), wide: true, ...props })
     return element && typeof element.type === 'function' ? element.type(element.props) : element
   }
-  return { module, registrations, effects, changes, timers, win, render, stored: () => stored, fetchCalls: () => fetchCalls,
+  return { module, moduleId, registrations, slotOptions, localeCalls, effectTags, effects, changes, timers, win, render,
+    storage, storageReads, storageWrites, stored: () => storage.get(CONFIG_KEY), rpcCalls: () => rpcCalls,
     dispose() { for (const fn of disposers) fn?.() } }
 }
 const state = { byId: { current: { id: 'current', cwd: '/project', retainedBy: { mainView: 1 } } } }
@@ -187,7 +204,7 @@ function elements(tree) {
   return [tree, ...elements(tree.props?.children)]
 }
 const button = (tree, label) => elements(tree).find(node => node.type === 'button' && node.props.children[0] === label)
-const response = value => ({ ok: true, json: async () => ({ ok: true, value }) })
+const response = value => ({ ok: true, value })
 const httpRepo = {
   name: 'project', path: '/project', branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0,
   countsSource: 'local', refresh: { state: 'error', protocol: 'http', credentialMode: 'system',
@@ -201,7 +218,7 @@ test('非法位置回退，关闭位置不注册状态也不请求', () => {
   f.dispose(); assert.equal(f.registrations.has('sidebar.footer.action'), false)
   const off = harness({ config: '{"position":"off"}' })
   assert.deepEqual([...off.registrations.keys()], ['settings.section'])
-  assert.equal(off.fetchCalls(), 0)
+  assert.equal(off.rpcCalls(), 0)
 })
 
 test('各项目分支与领先落后在底部下拉中分别显示，无 upstream 不冒充已推送', () => {
@@ -448,22 +465,21 @@ test('无主视图或多个主视图时不错误选择第一条会话', () => {
 
 test('轮询去重，卸载中止请求并拒绝旧会话结果', async () => {
   let finish, request
-  const f = harness({ fetchImpl: (_url, options) => {
+  const f = harness({ rpcImpl: (_url, options) => {
     request = options
     return new Promise(resolve => { finish = resolve })
   } })
   f.render(state)
   const stop = f.effects[0]()
-  assert.equal(f.fetchCalls(), 1)
+  assert.equal(f.rpcCalls(), 1)
   const tick = [...f.timers.values()][0]
-  tick(); assert.equal(f.fetchCalls(), 1)
-  assert.equal(request.body, '{"sessionId":"current"}')
-  assert.equal(request.credentials, 'same-origin')
+  tick(); assert.equal(f.rpcCalls(), 1)
+  assert.equal(JSON.stringify(request.data), '{"sessionId":"current"}')
   stop()
   assert.equal(request.signal.aborted, true)
   assert.equal(f.timers.size, 0)
   assert.equal(f.win.document.hidden, false)
-  finish({ ok: true, json: async () => ({ ok: true, value: { repositories: [{ name: 'old', branch: 'old' }] } }) })
+  finish(response({ repositories: [{ name: 'old', branch: 'old' }] }))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(f.changes.filter(value => value !== null).length, 0)
   f.dispose()
@@ -506,7 +522,7 @@ test('位置切换需点击完成后才写入配置并清理旧插槽', () => {
 
 test('同会话目录投影变化中止旧查询，迟到结果不能覆盖新目录', async () => {
   const requests = []
-  const f = harness({ fetchImpl: (_url, options) => new Promise(resolve => requests.push({ options, resolve })) })
+  const f = harness({ rpcImpl: (_url, options) => new Promise(resolve => requests.push({ options, resolve })) })
   f.render(state)
   const oldEffect = inspectionEffect(f.effects, 0)
   const stopOld = oldEffect()
@@ -518,9 +534,9 @@ test('同会话目录投影变化中止旧查询，迟到结果不能覆盖新�
   stopOld()
   const stopNew = newEffect()
   assert.equal(requests[0].options.signal.aborted, true)
-  requests[1].resolve({ ok: true, json: async () => ({ ok: true, value: { repositories: [{ name: 'new', branch: 'main' }] } }) })
+  requests[1].resolve(response({ repositories: [{ name: 'new', branch: 'main' }] }))
   await new Promise(resolve => setImmediate(resolve))
-  requests[0].resolve({ ok: true, json: async () => ({ ok: true, value: { repositories: [{ name: 'old', branch: 'old' }] } }) })
+  requests[0].resolve(response({ repositories: [{ name: 'old', branch: 'old' }] }))
   await new Promise(resolve => setImmediate(resolve))
   const values = f.changes.filter(value => value !== null)
   assert.equal(values.length, 1)
@@ -530,7 +546,7 @@ test('同会话目录投影变化中止旧查询，迟到结果不能覆盖新�
 
 test('会话切换立即使用新 sessionId，旧请求被中止', () => {
   const requests = []
-  const f = harness({ fetchImpl: (_url, options) => { requests.push(options); return new Promise(() => {}) } })
+  const f = harness({ rpcImpl: (_url, options) => { requests.push(options); return new Promise(() => {}) } })
   f.render(state)
   const stopOld = inspectionEffect(f.effects, 0)()
   f.render({ byId: { next: { id: 'next', cwd: '/next', retainedBy: { mainView: 1 } } } })
@@ -538,7 +554,7 @@ test('会话切换立即使用新 sessionId，旧请求被中止', () => {
   stopOld()
   const stopNext = inspectionEffect(f.effects, 1)()
   assert.equal(requests[0].signal.aborted, true)
-  assert.equal(requests[1].body, '{"sessionId":"next"}')
+  assert.equal(JSON.stringify(requests[1].data), '{"sessionId":"next"}')
   stopNext(); f.dispose()
 })
 
@@ -573,7 +589,7 @@ test('Settings 无唯一当前会话显示说明且不请求', () => {
   const tree = f.render({ byId: {} }, 'settings.section')
   assert.ok(elements(tree).some(node => node.props?.children?.includes('noSession')))
   const stop = f.effects[0]()
-  assert.equal(f.fetchCalls(), 0)
+  assert.equal(f.rpcCalls(), 0)
   assert.equal(f.timers.size, 0)
   stop(); f.dispose()
 })
@@ -583,7 +599,7 @@ test('HTTP 精确目标授权需显式确认，取消不得发送，确认文案
   let allowed = false
   const f = harness({ result: { value: { repositories: [httpRepo] } },
     confirmImpl: text => { confirmations.push(text); return allowed },
-    fetchImpl: (url, options) => { requests.push({ url, options }); return Promise.resolve(response({ repositories: [httpRepo] })) },
+    rpcImpl: (url, options) => { requests.push({ url, options }); return Promise.resolve(response({ repositories: [httpRepo] })) },
   })
   const tree = f.render(state, 'settings.section')
   const stop = f.effects[0]()
@@ -598,8 +614,8 @@ test('HTTP 精确目标授权需显式确认，取消不得发送，确认文案
   allowed = true
   grant.props.onClick()
   await flush()
-  assert.deepEqual(requests.map(request => request.url), ['/git-statusline/diagnostics', '/git-statusline/http-permission', '/git-statusline/diagnostics'])
-  assert.deepEqual(JSON.parse(requests[1].options.body), { sessionId: 'current', targetId: 'exact-target', allowed: true })
+  assert.deepEqual(requests.map(request => request.url), ['git-statusline-plus/diagnostics', 'git-statusline-plus/http-permission', 'git-statusline-plus/diagnostics'])
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].options.data)), { sessionId: 'current', targetId: 'exact-target', allowed: true })
   assert.equal(f.stored(), null)
   stop(); f.dispose()
 })
@@ -608,7 +624,7 @@ test('HTTP 已允许目标可撤销，无自动授权或本地持久化', async 
   const requests = []
   const f = harness({ result: { value: { repositories: [{ ...httpRepo, refresh: { ...httpRepo.refresh, httpAllowed: true } }] } },
     confirmImpl: () => assert.fail('Revocation does not need a grant confirmation'),
-    fetchImpl: (url, options) => { requests.push({ url, options }); return Promise.resolve(response({ repositories: [] })) },
+    rpcImpl: (url, options) => { requests.push({ url, options }); return Promise.resolve(response({ repositories: [] })) },
   })
   const tree = f.render(state, 'settings.section')
   const stop = f.effects[0]()
@@ -616,7 +632,7 @@ test('HTTP 已允许目标可撤销，无自动授权或本地持久化', async 
   assert.equal(requests.length, 1)
   button(tree, 'revokeHttp').props.onClick()
   await flush()
-  assert.deepEqual(JSON.parse(requests[1].options.body), { sessionId: 'current', targetId: 'exact-target', allowed: false })
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].options.data)), { sessionId: 'current', targetId: 'exact-target', allowed: false })
   assert.equal(f.stored(), null)
   stop(); f.dispose()
 })
@@ -625,7 +641,7 @@ test('最近错误限制五条且用 React 文本，不持久化；清空后重�
   const requests = []
   const errors = Array.from({ length: 7 }, (_, index) => ({ time: 1700000000000, project: 'project', stage: 'fetch',
     code: 'NETWORK', message: `<img onerror=evil()> error-${index}`, count: 2 }))
-  const f = harness({ result: { value: { repositories: [], errors } }, fetchImpl: (url, options) => {
+  const f = harness({ result: { value: { repositories: [], errors } }, rpcImpl: (url, options) => {
     requests.push({ url, options }); return Promise.resolve(response({ repositories: [], errors: [] }))
   } })
   const tree = f.render(state, 'settings.section')
@@ -637,15 +653,15 @@ test('最近错误限制五条且用 React 文本，不持久化；清空后重�
   await flush()
   button(tree, 'clearErrors').props.onClick()
   await flush()
-  assert.deepEqual(requests.map(request => request.url), ['/git-statusline/diagnostics', '/git-statusline/clear-errors', '/git-statusline/diagnostics'])
-  assert.equal(requests[1].options.body, '{"sessionId":"current"}')
+  assert.deepEqual(requests.map(request => request.url), ['git-statusline-plus/diagnostics', 'git-statusline-plus/clear-errors', 'git-statusline-plus/diagnostics'])
+  assert.equal(JSON.stringify(requests[1].options.data), '{"sessionId":"current"}')
   assert.equal(f.stored(), null)
   stop(); f.dispose()
 })
 
 test('手动刷新仅发送当前 sessionId，同种点击去重，完成后重查诊断', async () => {
   const requests = [], finishes = []
-  const f = harness({ fetchImpl: (url, options) => {
+  const f = harness({ rpcImpl: (url, options) => {
     requests.push({ url, options })
     return new Promise(resolve => finishes.push(resolve))
   } })
@@ -653,16 +669,15 @@ test('手动刷新仅发送当前 sessionId，同种点击去重，完成后重�
   const stop = f.effects[0]()
   button(tree, 'refreshNow').props.onClick()
   button(tree, 'refreshNow').props.onClick()
-  assert.deepEqual(requests.map(request => request.url), ['/git-statusline/diagnostics', '/git-statusline/refresh'])
-  assert.equal(requests[1].options.body, '{"sessionId":"current"}')
-  assert.equal(requests[1].options.credentials, 'same-origin')
+  assert.deepEqual(requests.map(request => request.url), ['git-statusline-plus/diagnostics', 'git-statusline-plus/refresh'])
+  assert.equal(JSON.stringify(requests[1].options.data), '{"sessionId":"current"}')
   // 旧诊断仍在进行时，操作完成必须安排一次新的诊断，而非丢掉重查。
   finishes[1](response({ repositories: [] }))
   await flush()
   assert.equal(requests.length, 2)
   finishes[0](response({ repositories: [] }))
   await flush()
-  assert.equal(requests[2].url, '/git-statusline/diagnostics')
+  assert.equal(requests[2].url, 'git-statusline-plus/diagnostics')
   stop()
   assert.equal(requests[2].options.signal.aborted, true)
   finishes[2](response({ repositories: [] }))
@@ -672,7 +687,7 @@ test('手动刷新仅发送当前 sessionId，同种点击去重，完成后重�
 
 test('Settings 切换目录中止诊断与操作，迟到错误不显示或存储', async () => {
   const requests = []
-  const f = harness({ fetchImpl: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })) })
+  const f = harness({ rpcImpl: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })) })
   const tree = f.render(state, 'settings.section')
   const stopOld = f.effects[0]()
   button(tree, 'refreshNow').props.onClick()
@@ -697,4 +712,122 @@ test('会话或目录切换在 effect 运行前也不渲染旧结果或旧 HTTP 
   const settings = f.render(changed, 'settings.section')
   assert.equal(button(settings, 'allowHttp'), undefined)
   f.dispose()
+})
+
+test('Plus uses independent module, slot, locale, effect and animation namespaces', () => {
+  const f = harness({ result: { value: { repositories: [{ name: 'a', branch: 'main' }, { name: 'b', branch: 'dev' }] } } })
+  assert.equal(f.moduleId, 'dsh-git-statusline-plus')
+  assert.deepEqual(Array.from(f.module.inject), ['slots', 'locale', 'connection'])
+  assert.ok(f.slotOptions.every(options => options.id === 'git-statusline-plus'))
+  assert.ok(f.localeCalls.every(call => call[1] === 'git-statusline-plus'))
+  const dictionaries = f.localeCalls.filter(call => call[0] === 'register')
+  assert.equal(dictionaries.find(call => call[2] === 'zh')[3].title, 'Git 状态栏增强版')
+  assert.equal(dictionaries.find(call => call[2] === 'en')[3].title, 'Git statusline Plus')
+  assert.ok(f.effectTags.every(tag => tag.startsWith('dsh-git-statusline-plus:')))
+  const tree = f.render(state)
+  const animation = elements(tree).find(node => node.props?.className)
+  assert.equal(animation.props.className, 'dsh-statusline-plus-rotate')
+  assert.match(animation.props.style.animation, /^dsh-statusline-plus-rotate-in /)
+  const css = textOf(elements(tree).find(node => node.type === 'style'))
+  assert.match(css, /@keyframes dsh-statusline-plus-rotate-in/)
+  assert.match(css, /\.dsh-statusline-plus-rotate\{/)
+  f.dispose()
+})
+
+test('legacy preferences migrate once as normalized Plus config without changing the old key', () => {
+  const legacyConfig = '{"position":"header","rotate":false,"rotateSec":999,"extra":"discard"}'
+  const f = harness({ legacyConfig })
+  assert.equal(f.stored(), '{"position":"header","rotate":false,"rotateSec":60}')
+  assert.equal(f.storage.get(LEGACY_CONFIG_KEY), legacyConfig)
+  assert.deepEqual(f.storageReads, [CONFIG_KEY, LEGACY_CONFIG_KEY])
+  assert.deepEqual(f.storageWrites.map(write => write.key), [CONFIG_KEY])
+  assert.ok(f.registrations.has('conversation.session.header.actions'))
+  f.dispose()
+  const next = harness({ config: f.stored(), legacyConfig })
+  assert.deepEqual(next.storageReads, [CONFIG_KEY])
+  assert.equal(next.storageWrites.length, 0)
+  next.dispose()
+})
+
+test('new config wins over legacy, and invalid new config never falls back to legacy', () => {
+  for (const config of ['{"position":"above","rotateSec":3}', '{invalid', 'null', '[]', 'false', '']) {
+    const legacyConfig = '{"position":"off","rotate":false,"rotateSec":59}'
+    const f = harness({ config, legacyConfig })
+    assert.deepEqual(f.storageReads, [CONFIG_KEY])
+    assert.equal(f.storageWrites.length, 0)
+    assert.equal(f.stored(), config)
+    assert.equal(f.storage.get(LEGACY_CONFIG_KEY), legacyConfig)
+    assert.ok(f.registrations.has(config.startsWith('{"position"') ? 'conversation.input.dock' : 'sidebar.footer.action'))
+    f.dispose()
+  }
+})
+
+test('invalid legacy config is normalized once and settings writes target only the Plus key', () => {
+  for (const legacyConfig of ['{invalid', '[]', '{"position":"bogus","rotate":"no","rotateSec":-4}']) {
+    const f = harness({ legacyConfig })
+    assert.equal(f.stored(), legacyConfig.includes('rotateSec')
+      ? '{"position":"sidebar","rotate":true,"rotateSec":2}'
+      : '{"position":"sidebar","rotate":true,"rotateSec":5}')
+    const settings = f.render(state, 'settings.section', { close() {} })
+    button(settings, 'done').props.onClick()
+    assert.ok(f.storageWrites.every(write => write.key === CONFIG_KEY))
+    assert.equal(f.storage.get(LEGACY_CONFIG_KEY), legacyConfig)
+    f.dispose()
+  }
+})
+
+// rc.2 ui-slots PropsRuntime is OwnerOf & ScopeStandardProps (flattened),
+// ui-sidebar SidebarFooterActionOwnerProps supplies wide, ui-settings supplies close.
+test('rc.2 flattened standard and owner props preserve rail, explicit session and settings close', async () => {
+  const requests = []
+  const f = harness({ result: { value: { repositories: [{ name: 'app', branch: 'main' }] } },
+    rpcImpl: (operation, options) => { requests.push({ operation, options }); return Promise.resolve(response({ repositories: [] })) },
+  })
+  const rail = f.render(state, 'sidebar.footer.action', { wide: false, sessionId: 'explicit' })
+  assert.equal(textOf(rail.props.children[0].props.children[0]), '⑂')
+  const stop = inspectionEffect(f.effects)()
+  assert.equal(requests[0].options.data.sessionId, 'explicit')
+  stop(); f.dispose()
+  const settingsFixture = harness()
+  let closed = false
+  const settings = settingsFixture.render(state, 'settings.section', { close: () => { closed = true } })
+  button(settings, 'done').props.onClick()
+  assert.equal(closed, true)
+  settingsFixture.dispose()
+})
+
+test('RPC error envelopes, invalid results and rejected calls show only a safe unavailable state', async () => {
+  for (const rpcImpl of [
+    async () => ({ ok: false, error: { code: 'DENIED', message: 'secret failure', details: {} } }),
+    async () => ({ ok: true, value: {} }),
+    async () => null,
+    async () => { throw new Error('secret failure') },
+  ]) {
+    const f = harness({ rpcImpl })
+    f.render(state)
+    const stop = inspectionEffect(f.effects)()
+    await flush()
+    assert.equal(textOf(f.render(state)), 'unavailable')
+    assert.equal(JSON.stringify(f.changes).includes('secret'), false)
+    assert.equal(f.storageWrites.length, 0)
+    stop(); f.dispose()
+  }
+})
+
+test('a late RPC failure from the old session cannot overwrite the current successful result', async () => {
+  const requests = []
+  const f = harness({ rpcImpl: (operation, options) => new Promise((resolve, reject) => requests.push({ operation, options, resolve, reject })) })
+  f.render(state)
+  const stopOld = inspectionEffect(f.effects)()
+  const nextState = { byId: { next: { id: 'next', cwd: '/next', retainedBy: { mainView: 1 } } } }
+  f.render(nextState)
+  stopOld()
+  const stopNext = inspectionEffect(f.effects, 1)()
+  requests[1].resolve(response({ repositories: [{ name: 'new', branch: 'main' }] }))
+  await flush()
+  requests[0].reject(new Error('old failure'))
+  await flush()
+  assert.equal(textOf(f.render(nextState)), 'new: main')
+  assert.equal(f.changes.filter(value => value !== null).length, 1)
+  stopNext(); f.dispose()
 })
