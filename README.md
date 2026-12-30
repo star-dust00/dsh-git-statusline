@@ -1,6 +1,26 @@
-# dsh-git-statusline
+# dsh-git-statusline-plus
 
-DSH Web / Desktop 的轻量 Git 状态栏。要求 **DSH `>=0.3.0-rc.1 <0.4.0`**，使用宿主 React 19，无构建步骤，无额外运行依赖安装。
+DSH Web / Desktop 的轻量 **Git 状态栏增强版**。0.5.0 以 **DSH `0.4.0-rc.2`** 为适配基线，声明范围为 `>=0.4.0-rc.2 <0.5.0-0`，使用宿主共享 React 19。源码为可直接运行的 JavaScript，无构建或安装期脚本。
+
+本项目 fork 自 [pinzza/dsh-git-statusline](https://github.com/pinzza/dsh-git-statusline)，保留原 MIT 许可和作者署名；增强版独立维护，不代表上游发布。与上游的差异、升级步骤及验收边界见下文。**版本声明不代表整个范围都经过实机测试。**
+
+## 与上游的区别
+
+| 方向 | 增强版 |
+| --- | --- |
+| 多仓库 | 支持外层目录无 Git 时发现前后端子仓库，以及多仓库下拉与定时轮换 |
+| 改动统计 | 会话打开、对话结束时刷新已跟踪文件改动，状态轮询不反复扫描未跟踪文件 |
+| 上游刷新 | 低频定向 fetch，写独立专用 refs；不改普通 upstream 引用，不执行 pull/push |
+| 安全与诊断 | owner 限制、Host 决定目录、HTTP 精确目标确认、凭据隔离与内存脱敏错误 |
+| 新版通信 | 独立 Connection RPC 通道，避免与内置 Gateway 的 `/api` interceptor 冲突 |
+
+这些差异描述增强版自身行为，不表示上游缺乏维护或通过了安全审计。
+
+## 功能预览
+
+![增强版多仓库菜单与设置组件预览，使用示例仓库数据，不是完整 DSH 验收截图](assets/component-preview.png)
+
+预览来自生产 Client 与目标发布版 React/ReactDOM；示例数据仅用于展示，不代表真实远端状态。
 
 显示**项目名、当前分支、已跟踪文件改动行数、领先/落后提交数**，不提供 diff 面板或仓库管理面板：
 
@@ -45,7 +65,7 @@ project/                 # 外层无需 git init
 
 - `↑2`：HEAD 相对上游领先 2 个提交；`↓1`：HEAD 相对上游落后 1 个提交。
 - 初次先显示已有的本地比较结果；后台定向 fetch 完成后改用刷新后的上游计算。悬停注明计数来源和最近成功时间。
-- 支持低频自动 fetch，不执行 pull、merge、rebase 或 push。fetch 只下载 Git 对象、写入 `refs/dsh-git-statusline/*` 专用引用，不改普通 upstream 引用、HEAD、工作树、暂存区和 FETCH_HEAD。
+- 支持低频自动 fetch，不执行 pull、merge、rebase 或 push。fetch 只下载 Git 对象、写入 `refs/dsh-git-statusline-plus/*` 专用引用，不改普通 upstream 引用、HEAD、工作树、暂存区和 FETCH_HEAD。
 - 远端强推按实际历史重新比较；远端分支删除或刷新失败时保留上次成功结果并加 `!`，悬停注明旧值。尚无完整历史、浅克隆或比较失败显示 `↕?`，不把未知计数当成 0。
 - 改动行数用 `git diff --numstat`（已暂存 + 未暂存）统计，只在会话开始/结束时查询；不执行 `git status`，不扫描未跟踪文件。
 
@@ -72,7 +92,7 @@ HTTP 许可也只存在 Host 内存，重启/卸载后需重新确认。浏览�
 
 ## 显示位置
 
-设置 → **Git 状态栏**：
+设置 → **Git 状态栏增强版**：
 
 | 位置 | DSH 插槽 |
 | --- | --- |
@@ -82,7 +102,7 @@ HTTP 许可也只存在 Host 内存，重启/卸载后需重新确认。浏览�
 | 输入框下方 | `conversation.composer.dock` |
 | 不显示 | 不注册状态组件、不轮询 |
 
-设置沿用浏览器 `localStorage` 键 `dsh-git-statusline:config`，旧版位置偏好保留；切换后立即生效。侧边栏收起时显示一个分支符号，悬停可看全部项目。空间不足时省略文本，悬停仍提供全部仓库、路径与上游信息。支持中英文界面文案。
+设置保存到浏览器 `localStorage` 键 `dsh-git-statusline-plus:config`。新键不存在时，一次性读取并归一化复制旧键 `dsh-git-statusline:config`，不修改或删除旧键；新键已存在（即使损坏）时不回退旧偏好。侧边栏收起时显示一个分支符号，悬停可看全部项目。空间不足时省略文本，悬停仍提供全部仓库、路径与上游信息。支持中英文界面文案。
 
 ## 性能与扫描边界
 
@@ -96,12 +116,12 @@ HTTP 许可也只存在 Host 内存，重启/卸载后需重新确认。浏览�
 - 切会话或关闭状态栏清理浏览器计时/请求，不再产生新的自动刷新请求；已有的后台任务受超时限制。卸载清理后台任务、许可与错误，旧结果不能覆盖新会话。
 - 不获取 tags、不递归子模块、不 prune、不运行自动维护；禁止部分克隆隐式 lazy fetch，缺少完整历史时保持未知。
 
-## DSH 0.3 适配与安全
+## DSH 0.4 适配与安全
 
 - `engines.dsh` 明确声明兼容版本，由 DSH 官方兼容性闸门校验，不使用版本豁免。
 - Client 只从模块表读取共享 React，使用 DSH Slot 标准 `useSessions` selector 和 `sessionId`，不访问 `uiSession.current` 等私有字段。
 - Host 使用 `workingDirectory.get(session)` 获取已提交的会话目录，跟随 DSH 的工作目录变化。
-- HTTP 路由声明 `auth: required`，仅向宿主认证的 owner 开放；分享读者不访问仓库信息。
+- 使用宿主 Connection 已认证的独立 RPC 通道 `/git-statusline-plus`，五个端点均再次限制 owner；分享读者不访问仓库信息。Client 不直接依赖页面同源 HTTP 地址，不占用内置 `/api` interceptor。
 - 请求只接受 `sessionId` 和特定操作需要的目标标识/允许状态，不接受客户端传入的任意 `cwd`、URL、凭据或 Git 参数；未活动会话不会回退到宿主进程目录。状态栏接口不暴露具体错误，仅设置页诊断接口提供脱敏错误。
 - 本版仅查询**本地执行主机**的 Git。会话选择 SSH 等远程执行主机时明确提示不可用，不错误读取同名本地路径。
 
@@ -118,25 +138,41 @@ dsh plugin --profile desktop add <仓库本地路径>
 或从此仓库发布的 tag 安装：
 
 ```powershell
-dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.4.6
+dsh plugin --profile desktop add github:star-dust00/dsh-git-statusline#v0.5.0
 ```
+
+> 此命令针对已发布的 `v0.5.0` 标签；标签发布前使用本地检出安装，不要把开发分支视为已发布版本。GitHub 仓库地址与 npm 包名可以不同，安装后的包名是 `dsh-git-statusline-plus`。
 
 > 推荐用 tag 安装已发布版本；本地检出安装适用于开发调试。Web profile 将 `desktop` 替换为 `web`。按 CLI 返回的提示重启宿主、刷新原有页面。
 
 ## 测试
 
 ```powershell
-node --test
+npm test
 ```
 
-覆盖真实临时 Git 仓库的前后端发现、worktree、分支与领先/落后，Host 认证和 Client 生命周期；覆盖凭据插件有无、系统配置恢复、HTTP 精确授权、SSH 参数、超时退避、跨工作区隔离、最近错误脱敏与不落盘。
+覆盖真实临时 Git 仓库的前后端发现、worktree、分支与领先/落后，Host RPC 认证和 Client 生命周期；覆盖凭据插件有无、系统配置恢复、HTTP 精确授权、SSH 参数、超时退避、跨工作区隔离、最近错误脱敏与不落盘，以及新旧配置迁移和独立命名空间。
 
 `test/http-fetch.test.js` 在临时本地 HTTP 服务器上通过系统 Git 实际下载未知提交，验证准确计数且普通引用/HEAD/工作树不变；其他安全与认证失败通过虚构数据和 DI 验证，不访问用户内网仓库或真实凭据。SSH 参数测试不是对实际内网 SSH 服务器的连接验收。
 
-`test/compat.test.js` 在提供 `DSH_INSTALL_DIR` 时调用已安装 DSH 的 `evaluatePluginCompatibility`，同时确认每个 `dsh.client.inject` 模块真实存在。Desktop ASAR 使用 `DSH_NODE_EXECUTABLE`（DSH 注入的 Electron 运行时），不解包宿主或安装新软件。未提供安装位置时只跳过该项，其他静态契约和功能测试仍执行，不把跳过当作兼容成功。
+`test/compat.test.js` 将静态检查、官方闸门的模拟版本矩阵和真实目标检查分开。`DSH_COMPAT_INSTALL_DIR` 可指定隔离的目标 CLI 目录（优先于 `DSH_INSTALL_DIR`）；`DSH_COMPAT_NODE_EXECUTABLE` 可指定运行时。只有实际 CLI 版本为 `0.4.0-rc.2` 才检查目标闸门与全部注入模块；旧宿主明确跳过，不冒充目标成功。设置 `DSH_REQUIRE_TARGET=1` 后，缺少目标环境或版本不符会失败，适合发布验收。
+
+更多验收证据与尚未覆盖的部分见 [验证记录](docs/VALIDATION.md)。目标模块检查或隔离 Connection 测试都不能代替完整 Web/Desktop 目视验收。
 
 ## 升级说明
 
+### 0.5.0：独立增强版与 DSH 0.4
+
+- 包名从 `dsh-git-statusline` 改为 `dsh-git-statusline-plus`；模块、Loader、Slot、locale、动画和 RPC 均使用独立命名空间。
+- 改用 DSH Connection RPC，版本下限为 `0.4.0-rc.2`，Cordis peer 为 `~4.3.0`。
+- 保留既有布局与轮换配置，按上述规则只读迁移旧偏好；HTTP 许可仍不迁移，需重新明确确认。
+- fetch 改写新专用 refs，不删除旧版引用、不改普通远程跟踪引用。
+- **不要同时启用原版和增强版**：虽然标识已隔离，共存网络行为与交互尚未单独验收。
+- 切换前先停用旧版，再安装增强版；卸载增强版使用 `dsh plugin --profile desktop remove dsh-git-statusline-plus`。卸载不会删除旧设置或 Git refs。
+- 旧版 DSH 0.3 用户继续使用原发布 `v0.4.6`，不要请求宿主版本豁免来强装 0.5.0。
+
+详见 [迁移说明](docs/MIGRATION.md)。
+
 0.3.0 是面向 DSH 0.3 的重构：保留显示位置、分支和 `↑` / `↓`；增加外层无 Git 的多项目、低频定向 fetch、HTTP/SSH 兼容和内存最近错误；移除 diff 行数与工作区干净标记。旧版 `getGitStatus` 和解析函数不再导出，Git 模块提供 `getProjectBranches(cwd)`。
 
-当前开发分支不等于已发布版本；未安装到 profile 前，真实 DSH 界面与用户内网凭据仍需在用户环境中验收。
+当前开发分支不等于已发布版本。真实 DSH 界面、用户内网凭据和完整 Desktop 外壳行为需按验证记录逐项验收，不把 mock 测试或静态源码核对当作实机成功。

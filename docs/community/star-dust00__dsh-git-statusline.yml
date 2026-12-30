@@ -1,0 +1,7 @@
+url: https://github.com/star-dust00/dsh-git-statusline
+name: star-dust00/dsh-git-statusline
+category: git
+description:
+  en: Multi-repository Git statusline with repository rotation, event-driven tracked-change counts and low-frequency upstream refresh.
+  zh: 支持多仓库轮换、事件驱动的已跟踪改动统计与低频上游刷新的 Git 状态栏增强版。
+icon: https://raw.githubusercontent.com/star-dust00/dsh-git-statusline/main/assets/icon-180.png
